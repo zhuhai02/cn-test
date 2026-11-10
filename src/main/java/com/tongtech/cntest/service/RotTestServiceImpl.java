@@ -71,6 +71,10 @@ public class RotTestServiceImpl implements RotTestService {
                 asyncSendTest();
             }
 
+            if (tlqcnProperties.getRotTestConfig().isEnabledOnewaySendTest()) {
+                onewaySendTest();
+            }
+
             if (tlqcnProperties.getRotTestConfig().isEnabledConsumerPushTest()) {
                 consumerPushTest();
             }
@@ -198,6 +202,32 @@ public class RotTestServiceImpl implements RotTestService {
             log.info(PROTOCOL_TEST, "Rocketmq协议异步发送测试完成");
         } catch (Exception e) {
             log.error(PROTOCOL_TEST, "Rocketmq协议异步发送测试失败，topic：<{}>", topic, e);
+        }
+    }
+
+    @Override
+    public void onewaySendTest() {
+        log.info(PROTOCOL_TEST, "Rocketmq协议单向发送(sendOneway)测试开始");
+        try {
+            int onewayCount = msgNum > 0 ? msgNum : 10;
+            List<Long> costs = new ArrayList<>();
+            for (int i = 0; i < onewayCount; i++) {
+                Date date = new Date();
+                String msgStr = "Rocketmq协议oneway消息，num:" + i + ",time:" + date.getTime();
+                Message msg = new Message(topic,
+                        tag,
+                        msgStr.getBytes(RemotingHelper.DEFAULT_CHARSET));
+                long start = System.nanoTime();
+                producer.sendOneway(msg);
+                long costNs = System.nanoTime() - start;
+                double costMs = costNs / 1_000_000.0;
+                costs.add(costNs);
+                log.info(PROTOCOL_TEST, "Rocketmq协议单向发送成功: <{}>, 耗时: {} ms", msgStr, String.format("%.3f", costMs));
+            }
+            double avgMs = costs.stream().mapToLong(Long::longValue).average().orElse(0) / 1_000_000.0;
+            log.info(PROTOCOL_TEST, "Rocketmq协议单向发送测试完成，发送总数<{}>，平均耗时<{} ms>", onewayCount, String.format("%.3f", avgMs));
+        } catch (Exception e) {
+            log.error(PROTOCOL_TEST, "Rocketmq协议单向发送测试失败，topic：<{}>", topic, e);
         }
     }
 

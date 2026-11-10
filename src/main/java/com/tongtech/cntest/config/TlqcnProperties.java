@@ -57,6 +57,7 @@ public class TlqcnProperties {
         private String privateKeyPath;
         private boolean enabledSyncSendTest;
         private boolean enabledAsyncSendTest;
+        private boolean enabledOnewaySendTest;
         private boolean enabledSubscribeTypeTest;
         private boolean enabledMessageFilterTest;
         private boolean enabledMessageSeekTest;
@@ -65,13 +66,18 @@ public class TlqcnProperties {
         private boolean enabledDeadLetterQueueTest;
         private boolean enabledConsumerRetryTest;
         private boolean enabledDelayMessageTest;
+        private boolean enabledMultiDelayConcurrentTest;
         private boolean enabledScheduledMessageTest;
         private boolean enabledMessageOrderTest;
+        private boolean enabledPartitionOrderTest;
+        private boolean enabledOrderMessageRetryTest;
         private boolean enabledGmMessageTest;
         private boolean enabledGmTlsTest;
         private boolean enabledMessagePriorityTest;
         private boolean enabledFailoverTest;
         private boolean enabledTransactionTest;
+        private boolean enabledTransactionRollbackTest;
+        private boolean enabledMessageIdempotentTest;
         private boolean enabledBatchSendTest;
         private List<Integer> batchSendSizes;
         private boolean enabledManualAckTest;
@@ -117,6 +123,7 @@ public class TlqcnProperties {
         private boolean enabled;
         private boolean enablePerfSyncTest;
         private boolean enablePerfAsyncTest;
+        private boolean enablePerfTxTest;
         private String topic;
         private long batchingMaxPublishDelay;
         private int batchingMaxMessages;
@@ -166,6 +173,7 @@ public class TlqcnProperties {
         private int msgNum;
         private boolean enabledSyncSendTest;
         private boolean enabledAsyncSendTest;
+        private boolean enabledOnewaySendTest;
         private boolean enabledConsumerPullTest;
         private boolean enabledConsumerPushTest;
     }

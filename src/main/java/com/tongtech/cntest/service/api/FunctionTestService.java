@@ -19,6 +19,11 @@ public interface FunctionTestService {
     void asyncSendTest();
 
     /**
+     * 单向发送消息测试（标题序号 3.4）
+     */
+    void onewaySendTest();
+
+    /**
      * 订阅类型测试
      */
     void subscribeTypeTest();
@@ -59,6 +64,11 @@ public interface FunctionTestService {
     void delayMessageTest();
 
     /**
+     * 多延迟级别并发消息测试（标题序号 3.10）
+     */
+    void multiDelayConcurrentTest();
+
+    /**
      * 定时消息测试
      */
     void scheduledMessageTest();
@@ -67,6 +77,16 @@ public interface FunctionTestService {
      * 消息有序性测试
      */
     void messageOrderTest();
+
+    /**
+     * 分区顺序消息测试（标题序号 3.7）
+     */
+    void partitionOrderTest();
+
+    /**
+     * 顺序消息失败重试测试（标题序号 3.8）
+     */
+    void orderMessageRetryTest();
 
     /**
      * 国密消息测试
@@ -89,6 +109,17 @@ public interface FunctionTestService {
      * 事务消息测试
      */
     void transactionTest();
+
+    /**
+     * 事务消息回滚测试（标题序号 3.12）
+     */
+    void transactionRollbackTest();
+
+    /**
+     * 消息幂等测试（标题序号 3.26）：
+     * 支持 MessageKey 标识，业务层识别重复投递消息并执行幂等处理
+     */
+    void messageIdempotentTest();
 
     /**
      * 批量发送消息测试

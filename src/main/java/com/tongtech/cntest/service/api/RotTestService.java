@@ -7,6 +7,8 @@ public interface RotTestService {
 
     void asyncSendTest();
 
+    void onewaySendTest();
+
     void consumerPullTest();
 
     void consumerPushTest();

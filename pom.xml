@@ -54,7 +54,7 @@
 
     <dependency>
       <groupId>com.tongtech.tlqcn</groupId>
-      <artifactId>tlqcn-client-gm </artifactId>
+      <artifactId>tlqcn-client-gm</artifactId>
       <version>10.0.5.0</version>
     </dependency>
 
@@ -128,20 +128,6 @@
 
   <build>
     <plugins>
-      <plugin>
-        <groupId>org.springframework.boot</groupId>
-        <artifactId>spring-boot-maven-plugin</artifactId>
-        <version>3.3.0</version>
-        <configuration>
-          <excludes>
-            <exclude>
-              <groupId>org.projectlombok</groupId>
-              <artifactId>lombok</artifactId>
-            </exclude>
-          </excludes>
-        </configuration>
-      </plugin>
-
       <!-- 分离lib -->
       <plugin>
         <!--这个插件就是把依赖的jar包复制出来放到编译后的target/lib目录，并且在打包时候排除内部依赖-->
@@ -156,7 +142,7 @@
               <goal>copy-dependencies</goal>
             </goals>
             <configuration>
-              <outputDirectory>E:/program/other/cn-test/lib</outputDirectory>
+              <outputDirectory>${project.build.directory}/lib</outputDirectory>
               <overWriteReleases>false</overWriteReleases>
               <overWriteSnapshots>false</overWriteSnapshots>
               <overWriteIfNewer>true</overWriteIfNewer>
@@ -180,8 +166,7 @@
                   <directory>src/main/resources</directory>
                 </resource>
               </resources>
-              <outputDirectory>E:/program/other/cn-test/resources-application
-              </outputDirectory>
+              <outputDirectory>${project.build.directory}/resources-application</outputDirectory>
             </configuration>
           </execution>
         </executions>
@@ -220,19 +205,27 @@
         <artifactId>spring-boot-maven-plugin</artifactId>
         <version>3.3.0</version>
         <configuration>
-          <layout>ZIP</layout>
-          <includes>
-            <include>
-              <groupId>com.tech</groupId>
-              <artifactId>application</artifactId>
-            </include>
-          </includes>
+          <excludes>
+            <exclude>
+              <groupId>org.projectlombok</groupId>
+              <artifactId>lombok</artifactId>
+            </exclude>
+          </excludes>
         </configuration>
         <executions>
           <execution>
             <goals>
               <goal>repackage</goal>
             </goals>
+            <configuration>
+              <layout>ZIP</layout>
+              <includes>
+                <include>
+                  <groupId>com.tech</groupId>
+                  <artifactId>application</artifactId>
+                </include>
+              </includes>
+            </configuration>
           </execution>
         </executions>
       </plugin>

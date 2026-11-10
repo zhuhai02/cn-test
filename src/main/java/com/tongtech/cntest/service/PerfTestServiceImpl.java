@@ -2,12 +2,17 @@ package com.tongtech.cntest.service;
 
 import com.tongtech.tlqcn.client.admin.TlqcnAdmin;
 import com.tongtech.tlqcn.client.api.*;
+import com.tongtech.tlqcn.client.api.transaction.Transaction;
 import com.tongtech.tlqcn.shade.io.netty.channel.DefaultEventLoop;
 import com.tongtech.tlqcn.shade.io.netty.channel.EventLoop;
 import com.tongtech.cntest.config.TlqcnProperties;
 import com.tongtech.cntest.service.api.PerfTestService;
 import com.tongtech.cntest.utils.PaddingDecimalFormat;
 import java.text.DecimalFormat;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -38,6 +43,7 @@ public class PerfTestServiceImpl implements PerfTestService {
     private static final LongAdder bytesSent = new LongAdder();
     private static final LongAdder messagesReceived = new LongAdder();
     private static final LongAdder bytesReceived = new LongAdder();
+    private static final ConcurrentLinkedQueue<Long> latencySamples = new ConcurrentLinkedQueue<>();
     static final DecimalFormat THROUGHPUTFORMAT = new PaddingDecimalFormat("0.0", 8);
     private final AtomicBoolean isStop = new AtomicBoolean(false);
 
@@ -143,9 +149,23 @@ public class PerfTestServiceImpl implements PerfTestService {
                 double receivedRate = messagesReceived.sumThenReset() / elapsed;
                 double receivedThroughput = bytesReceived.sumThenReset() / elapsed / 1024 / 1024;
 
+                List<Long> latList = new ArrayList<>();
+                Long latItem;
+                while ((latItem = latencySamples.poll()) != null) {
+                    latList.add(latItem);
+                }
+                String rtInfo = "";
+                if (!latList.isEmpty()) {
+                    Collections.sort(latList);
+                    double avgMs = latList.stream().mapToLong(Long::longValue).average().orElse(0) / 1_000_000.0;
+                    int p99Idx = (int) Math.min(latList.size() - 1, Math.ceil(latList.size() * 0.99) - 1);
+                    double p99Ms = latList.get(Math.max(0, p99Idx)) / 1_000_000.0;
+                    rtInfo = String.format(" --- Avg RT: %.2f ms --- P99 RT: %.2f ms", avgMs, p99Ms);
+                }
+
                 producerLog.info(PERF_PRODUCER_TEST,
-                        "生产指标: {} msg/s --- {} MB/s ---{} msg",
-                        THROUGHPUTFORMAT.format(sentRate), THROUGHPUTFORMAT.format(sentThroughput),produceNum.get());
+                        "生产指标: {} msg/s --- {} MB/s --- {} msg{}",
+                        THROUGHPUTFORMAT.format(sentRate), THROUGHPUTFORMAT.format(sentThroughput), produceNum.get(), rtInfo);
 
                 consumerLog.info(PERF_CONSUMER_TEST,
                         "消费指标: {}  msg/s --- {} MB/s --- {}msg ",
@@ -156,20 +176,25 @@ public class PerfTestServiceImpl implements PerfTestService {
         });
 
         if (tlqcnProperties.getPerfParamConfigs().isEnablePerfSyncTest()) {
-            startTest(true);
+            startTest(0);
         }
 
         if (tlqcnProperties.getPerfParamConfigs().isEnablePerfAsyncTest()) {
-            startTest(false);
+            startTest(1);
+        }
+
+        if (tlqcnProperties.getPerfParamConfigs().isEnablePerfTxTest()) {
+            startTest(2);
         }
         isTesting.set(false);
     }
 
-    private void startTest(boolean isSyncTest) {
+    private void startTest(int testMode) {
         for (TlqcnProperties.PerfCaseConfig config : tlqcnProperties.getPerfCaseConfigs()) {
             produceNum.set(0);
             consummerNum.set(0);
-            if (isSyncTest) {
+            latencySamples.clear();
+            if (testMode == 0) {
                 producerLog.info(PERF_PRODUCER_TEST, "同步开始测试，生产者数量：{}，消费者数量：{}，主题分区数量：{}，消息大小：{}，每个生产者线程数量：{}",
                         config.getProducerNum(), config.getConsumerNum(), config.getTopicPartitionNum(),
                         config.getMsgSize(), config.getPerProducerThreadNum());
@@ -179,7 +204,7 @@ public class PerfTestServiceImpl implements PerfTestService {
                 syncPerfTest(config.getProducerNum(), config.getConsumerNum(), config.getTopicPartitionNum(),
                         config.getMsgSize(), config.getPerProducerThreadNum(), config.isConsumeAfterSend(),
                         config.isSyncAck());
-            } else {
+            } else if (testMode == 1) {
                 producerLog.info(PERF_PRODUCER_TEST, "异步开始测试，生产者数量：{}，消费者数量：{}，主题分区数量：{}，消息大小：{}，每个生产者线程数量：{}",
                         config.getProducerNum(), config.getConsumerNum(), config.getTopicPartitionNum(),
                         config.getMsgSize(), config.getPerProducerThreadNum());
@@ -188,6 +213,17 @@ public class PerfTestServiceImpl implements PerfTestService {
                         config.getProducerNum(), config.getConsumerNum(), config.getTopicPartitionNum(),
                         config.getMsgSize(), config.getPerProducerThreadNum());
                 asyncPerfTest(config.getProducerNum(), config.getConsumerNum(), config.getTopicPartitionNum(),
+                        config.getMsgSize(), config.getPerProducerThreadNum(), config.isConsumeAfterSend(),
+                        config.isSyncAck());
+            } else if (testMode == 2) {
+                producerLog.info(PERF_PRODUCER_TEST, "事务消息开始测试，生产者数量：{}，消费者数量：{}，主题分区数量：{}，消息大小：{}，每个生产者线程数量：{}",
+                        config.getProducerNum(), config.getConsumerNum(), config.getTopicPartitionNum(),
+                        config.getMsgSize(), config.getPerProducerThreadNum());
+
+                consumerLog.info(PERF_CONSUMER_TEST, "事务消息开始测试，生产者数量：{}，消费者数量：{}，主题分区数量：{}，消息大小：{}，每个生产者线程数量：{}",
+                        config.getProducerNum(), config.getConsumerNum(), config.getTopicPartitionNum(),
+                        config.getMsgSize(), config.getPerProducerThreadNum());
+                txPerfTest(config.getProducerNum(), config.getConsumerNum(), config.getTopicPartitionNum(),
                         config.getMsgSize(), config.getPerProducerThreadNum(), config.isConsumeAfterSend(),
                         config.isSyncAck());
             }
@@ -426,6 +462,140 @@ public class PerfTestServiceImpl implements PerfTestService {
             }
         } catch (TlqcnClientException e) {
             log.error("创建consumer异常", e);
+        }
+    }
+
+    /**
+     * 9.5 事务消息性能测试
+     */
+    @Override
+    public void txPerfTest(int producerNum, int consumerNum, int topicPartitionNum, int msgSize,
+                           int perProducerThreadNum, boolean consumeAfterSend, boolean syncAck) {
+        clearAndCreateTopic(topicPartitionNum);
+        isStop.set(false);
+
+        // 提交事务生产者发送任务
+        for (int i = 0; i < producerNum; i++) {
+            perfTestExecutorService.execute(() -> txSend(perProducerThreadNum, msgSize));
+        }
+
+        long testTime = testTimePerCase;
+        if (consumeAfterSend) {
+            testTime += caseInterval;
+            EventLoop eventLoop = new DefaultEventLoop();
+            eventLoop.schedule(() -> {
+                isStop.set(true);
+                try {
+                    Thread.sleep(caseInterval);
+                } catch (InterruptedException e) {
+                    throw new RuntimeException(e);
+                }
+                isStop.set(false);
+                for (int i = 0; i < consumerNum; i++) {
+                    perfTestExecutorService.execute(() -> startConsume(syncAck));
+                }
+            }, testTimePerCase / 2, TimeUnit.MINUTES);
+        } else {
+            for (int i = 0; i < consumerNum; i++) {
+                perfTestExecutorService.execute(() -> startConsume(syncAck));
+            }
+        }
+
+        try {
+            Thread.sleep(testTime);
+        } catch (InterruptedException e) {
+            log.error("测试线程sleep异常", e);
+        }
+
+        isStop.set(true);
+
+        try {
+            Thread.sleep(closeTime);
+        } catch (InterruptedException e) {
+            log.error("测试线程sleep异常", e);
+        }
+    }
+
+    private void txSend(int threadNum, int msgSize) {
+        TlqcnClient txClient;
+        try {
+            txClient = TlqcnClient.builder()
+                    .serviceUrl(tlqcnProperties.getClient().getServiceUrl())
+                    .enableTransaction(true)
+                    .build();
+        } catch (TlqcnClientException e) {
+            log.error("创建事务客户端异常", e);
+            return;
+        }
+
+        Producer<byte[]> producer;
+        try {
+            producer = txClient.newProducer(Schema.BYTES)
+                    .topic(topic)
+                    .sendTimeout(0, TimeUnit.SECONDS)
+                    .batchingMaxPublishDelay(batchingMaxPublishDelay, TimeUnit.MILLISECONDS)
+                    .batchingMaxMessages(batchingMaxMessages)
+                    .batchingMaxBytes(5 * 1024 * 1024)
+                    .blockIfQueueFull(true)
+                    .create();
+        } catch (TlqcnClientException e) {
+            log.error("创建事务producer异常", e);
+            try {
+                txClient.close();
+            } catch (TlqcnClientException ignored) {}
+            return;
+        }
+
+        byte[] payload = new byte[msgSize];
+        if (threadNum == 1) {
+            runTxSendLoop(txClient, producer, payload, msgSize);
+        } else {
+            for (int i = 0; i < threadNum; i++) {
+                perfTestExecutorService.execute(() -> runTxSendLoop(txClient, producer, payload, msgSize));
+            }
+        }
+
+        while (!isStop.get()) {
+            try {
+                Thread.sleep(3000);
+            } catch (InterruptedException e) {
+                log.error("测试线程sleep异常", e);
+            }
+        }
+
+        try {
+            producer.close();
+        } catch (TlqcnClientException e) {
+            log.error("关闭事务producer异常", e);
+        }
+        try {
+            txClient.close();
+        } catch (TlqcnClientException e) {
+            log.error("关闭事务client异常", e);
+        }
+    }
+
+    private void runTxSendLoop(TlqcnClient txClient, Producer<byte[]> producer, byte[] payload, int msgSize) {
+        while (!isStop.get()) {
+            long startNs = System.nanoTime();
+            try {
+                Transaction txn = txClient.newTransaction()
+                        .withTransactionTimeout(30, TimeUnit.SECONDS)
+                        .build().get();
+                producer.newMessage(txn).value(payload).send();
+                txn.commit().get();
+
+                long costNs = System.nanoTime() - startNs;
+                if (latencySamples.size() < 100000) {
+                    latencySamples.offer(costNs);
+                }
+
+                messagesSent.increment();
+                bytesSent.add(msgSize);
+                produceNum.incrementAndGet();
+            } catch (Exception e) {
+                log.error("事务消息生产提交异常", e);
+            }
         }
     }
 

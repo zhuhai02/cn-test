@@ -16,10 +16,14 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import lombok.extern.slf4j.Slf4j;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.Marker;
+import org.slf4j.MarkerFactory;
 
-@Slf4j
 public class PriorityUtil {
+    private static final Logger log = LoggerFactory.getLogger("FUNCTION_TEST_LOGGER");
+    private static final Marker FUNCTION_TEST = MarkerFactory.getMarker("FUNCTION_TEST");
 
     private static final String subName = "sub";
 
@@ -35,22 +39,22 @@ public class PriorityUtil {
     public static void startTest(int totalPriority, String topicPrefix, String serviceUrl, boolean isAbsolutePriority)
             throws ExecutionException, InterruptedException, TlqcnClientException {
         init(serviceUrl, topicPrefix, totalPriority);
-        log.info("------------------消息优先级测试开始-------------------------");
+        log.info(FUNCTION_TEST, "------------------消息优先级测试开始-------------------------");
         int messageNum = 20;
         for (int i = 0; i < messageNum; i++) {
             int priority = i % totalPriority;
             String message = MessageFormat.format("优先级<{0}> : 消息顺序<{1}>", priority, i);
             send(priority, (message).getBytes());
-            log.info("消息发送成功<{}>", message);
+            log.info(FUNCTION_TEST, "消息发送成功<{}>", message);
         }
-        log.info("++++++++++++消息发送完毕++++++++++++++");
+        log.info(FUNCTION_TEST, "++++++++++++消息发送完毕++++++++++++++");
         while (messageNum > 0) {
             receive(totalPriority);
             for (int i = 0; i < totalPriority; i++) {
                 Messages<byte[]> messages = priorityMessagesMap.get(i);
                 if (messages != null) {
                     messages.forEach(message -> {
-                       log.info("消费者消费到消息<{}>", new String(message.getValue()));
+                       log.info(FUNCTION_TEST, "消费者消费到消息<{}>", new String(message.getValue()));
                     });
                     priorityConsumerMap.get(i).acknowledgeAsync(messages);
                     messageNum -= messages.size();
@@ -64,7 +68,7 @@ public class PriorityUtil {
                 }
             }
         }
-        log.info("------------------消息优先级测试结束-------------------------");
+        log.info(FUNCTION_TEST, "------------------消息优先级测试结束-------------------------");
 
         client.close();
     }

@@ -1,0 +1,2055 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TLQ-CN 云原生消息中间件测试平台</title>
+  <style>
+    :root {
+      /* 1. 品牌色与交互主色 (Brand & Interactive Colors) */
+      --color-primary: #4A75BB;
+      --color-primary-hover: #6D90C8;
+      --color-brand-dark: #4C638F;
+      --color-primary-light: #E6EFFF;
+
+      /* 2. 中性色 / 灰度色阶 (Neutral Greys) */
+      --color-text-main: #262626;
+      --color-text-regular: #595959;
+      --color-text-secondary: #8C8C8C;
+      --color-text-placeholder: #BFBFBF;
+      --color-border-base: #DCDCDC;
+      --color-border-card: #E5E5E5;
+      --color-border-tab: #EEEEEE;
+      --color-bg-sidebar: #EAEBED;
+      --color-bg-login: #F1F1F2;
+      --color-bg-table-header: #F2F4F5;
+      --color-bg-page: #F7F8F9;
+      --color-bg-zebra: #F9FAFB;
+      --color-bg-white: #FFFFFF;
+
+      /* 3. 功能状态反馈色 (Functional Status Colors) */
+      --color-success: #00A770;
+      --color-success-bg: #E6F7F0;
+      --color-warning: #ED7B2F;
+      --color-warning-bg: #FEF3EC;
+      --color-danger: #E34D59;
+      --color-danger-bg: #FDECEE;
+      --color-info: #4A75BB;
+      --color-info-bg: #E6EFFF;
+
+      /* 阴影与微质感规范 */
+      --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.03);
+      --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.06), 0 2px 4px -1px rgba(0, 0, 0, 0.04);
+      --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.08), 0 4px 6px -2px rgba(0, 0, 0, 0.04);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background-color: var(--color-bg-page);
+      color: var(--color-text-main);
+      line-height: 1.5;
+      padding-bottom: 80px;
+    }
+
+    /* 顶部导航 */
+    header {
+      background-color: var(--color-bg-white);
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      border-bottom: 1px solid var(--color-border-card);
+      box-shadow: var(--shadow-sm);
+      padding: 12px 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand h1 {
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      color: var(--color-text-main);
+    }
+
+    .badge-env {
+      background: var(--color-primary-light);
+      color: var(--color-primary);
+      border: 1px solid rgba(74, 117, 187, 0.3);
+      padding: 2px 8px;
+      border-radius: 9999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    button {
+      cursor: pointer;
+      font-size: 0.875rem;
+      font-weight: 500;
+      padding: 8px 14px;
+      border-radius: 4px;
+      border: none;
+      transition: all 0.2s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: inherit;
+    }
+
+    .btn-primary {
+      background-color: var(--color-primary);
+      color: #FFFFFF;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background-color: var(--color-primary-hover);
+    }
+
+    .btn-success {
+      background-color: var(--color-success);
+      color: #FFFFFF;
+    }
+
+    .btn-success:hover:not(:disabled) {
+      background-color: #008e5f;
+    }
+
+    .btn-secondary {
+      background-color: var(--color-bg-white);
+      color: var(--color-text-regular);
+      border: 1px solid var(--color-border-base);
+    }
+
+    .btn-secondary:hover:not(:disabled) {
+      background-color: var(--color-bg-table-header);
+      color: var(--color-text-main);
+      border-color: var(--color-primary);
+    }
+
+    .btn-danger {
+      background-color: var(--color-danger);
+      color: #FFFFFF;
+    }
+
+    .btn-danger:hover:not(:disabled) {
+      background-color: #cb3d48;
+    }
+
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    /* 主容器 */
+    .container {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 24px;
+    }
+
+    /* 指标统计栏 */
+    .stats-bar {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+
+    .stat-card {
+      background-color: var(--color-bg-white);
+      border: 1px solid var(--color-border-card);
+      border-radius: 8px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .stat-title {
+      font-size: 0.8125rem;
+      color: var(--color-text-secondary);
+      font-weight: 500;
+    }
+
+    .stat-value {
+      font-size: 1.75rem;
+      font-weight: 700;
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+    }
+
+    .stat-total {
+      color: var(--color-primary);
+    }
+
+    .stat-success {
+      color: var(--color-success);
+    }
+
+    .stat-failed {
+      color: var(--color-danger);
+    }
+
+    .stat-running {
+      color: var(--color-warning);
+    }
+
+    /* 分类标签导航 */
+    .tabs-nav {
+      display: flex;
+      gap: 8px;
+      border-bottom: 2px solid var(--color-border-tab);
+      margin-bottom: 20px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+    }
+
+    .tab-btn {
+      background: transparent;
+      color: var(--color-text-regular);
+      border: 1px solid transparent;
+      padding: 9px 18px;
+      font-size: 0.9375rem;
+      font-weight: 600;
+      border-radius: 6px 6px 0 0;
+      white-space: nowrap;
+      transition: all 0.2s ease;
+    }
+
+    .tab-btn:hover {
+      color: var(--color-primary);
+      background: var(--color-bg-table-header);
+    }
+
+    .tab-btn.active {
+      background-color: var(--color-brand-dark);
+      color: #FFFFFF;
+      border-color: var(--color-brand-dark);
+      box-shadow: 0 2px 4px rgba(76, 99, 143, 0.25);
+    }
+
+    /* 协议当前连接参数横幅 */
+    .protocol-endpoint-bar {
+      background: var(--color-bg-white);
+      border: 1px solid var(--color-border-card);
+      border-left: 4px solid var(--color-primary);
+      border-radius: 6px;
+      padding: 10px 16px;
+      margin-bottom: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+    }
+
+    .endpoint-info-left {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px 18px;
+    }
+
+    .endpoint-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 10px;
+      border-radius: 4px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      background: var(--color-brand-dark);
+      color: #FFFFFF;
+      letter-spacing: 0.5px;
+    }
+
+    .endpoint-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.8125rem;
+      color: var(--color-text-regular);
+    }
+
+    .endpoint-label {
+      font-weight: 500;
+      color: var(--color-text-secondary);
+    }
+
+    .endpoint-value {
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      font-weight: 600;
+      color: var(--color-text-main);
+      background: var(--color-bg-table-header);
+      padding: 2px 8px;
+      border-radius: 4px;
+      border: 1px solid var(--color-border-base);
+      max-width: 320px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .endpoint-action-btn {
+      padding: 4px 12px;
+      font-size: 0.75rem;
+      border-radius: 4px;
+      border: 1px solid var(--color-border-base);
+      background: #FFFFFF;
+      color: var(--color-primary);
+      cursor: pointer;
+      font-weight: 600;
+      transition: all 0.2s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .endpoint-action-btn:hover {
+      background: var(--color-primary-light);
+      border-color: var(--color-primary);
+    }
+
+    /* 工具栏 */
+    .toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .search-box {
+      position: relative;
+      min-width: 280px;
+    }
+
+    .search-box input {
+      width: 100%;
+      background: var(--color-bg-white);
+      border: 1px solid var(--color-border-base);
+      border-radius: 4px;
+      padding: 8px 12px;
+      color: var(--color-text-main);
+      font-size: 0.875rem;
+      outline: none;
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+
+    .search-box input::placeholder {
+      color: var(--color-text-placeholder);
+    }
+
+    .search-box input:focus {
+      border-color: var(--color-primary);
+      box-shadow: 0 0 0 2px rgba(74, 117, 187, 0.15);
+    }
+
+    /* 用例卡片网格 */
+    .case-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(440px, 1fr));
+      gap: 16px;
+    }
+
+    .case-card {
+      background-color: var(--color-bg-white);
+      border: 1px solid var(--color-border-card);
+      border-radius: 8px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      box-shadow: var(--shadow-sm);
+      transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+    }
+
+    .case-card:hover {
+      border-color: var(--color-primary-hover);
+      box-shadow: var(--shadow-md);
+      transform: translateY(-1px);
+    }
+
+    .case-card.running {
+      border-color: var(--color-primary);
+      box-shadow: 0 0 0 2px rgba(74, 117, 187, 0.25), var(--shadow-md);
+    }
+
+    .case-card.success-card {
+      border-left: 4px solid var(--color-success);
+    }
+
+    .case-card.failed-card {
+      border-left: 4px solid var(--color-danger);
+    }
+
+    .case-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+    }
+
+    .case-title-area {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .case-tag {
+      font-size: 0.75rem;
+      font-weight: 700;
+      color: var(--color-primary);
+    }
+
+    .case-name {
+      font-size: 1rem;
+      font-weight: 600;
+      color: var(--color-text-main);
+    }
+
+    .case-key {
+      font-size: 0.75rem;
+      color: var(--color-text-secondary);
+      font-family: Consolas, Monaco, monospace;
+    }
+
+    /* 状态徽标 */
+    .status-badge {
+      font-size: 0.75rem;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 4px;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+
+    .status-idle {
+      background: var(--color-bg-table-header);
+      color: var(--color-text-secondary);
+      border: 1px solid var(--color-border-card);
+    }
+
+    .status-running {
+      background: var(--color-warning-bg);
+      color: var(--color-warning);
+      border: 1px solid rgba(237, 123, 47, 0.3);
+      animation: pulse 1.5s infinite;
+    }
+
+    .status-success {
+      background: var(--color-success-bg);
+      color: var(--color-success);
+      border: 1px solid rgba(0, 167, 112, 0.25);
+    }
+
+    .status-failed {
+      background: var(--color-danger-bg);
+      color: var(--color-danger);
+      border: 1px solid rgba(227, 77, 89, 0.25);
+    }
+
+    @keyframes pulse {
+
+      0%,
+      100% {
+        opacity: 1;
+      }
+
+      50% {
+        opacity: 0.5;
+      }
+    }
+
+    .case-desc {
+      font-size: 0.8125rem;
+      color: var(--color-text-regular);
+      border-left: 3px solid var(--color-border-base);
+      padding-left: 8px;
+      line-height: 1.45;
+    }
+
+    /* 参数输入面板 */
+    .params-panel {
+      background-color: var(--color-bg-zebra);
+      border: 1px solid var(--color-border-card);
+      border-radius: 6px;
+      padding: 10px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+      gap: 8px;
+    }
+
+    .param-group {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .param-group.full-width {
+      grid-column: 1 / -1;
+    }
+
+    .param-group label {
+      font-size: 0.6875rem;
+      color: var(--color-text-regular);
+      font-family: monospace;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .param-group input {
+      background: var(--color-bg-white);
+      border: 1px solid var(--color-border-base);
+      border-radius: 4px;
+      padding: 5px 8px;
+      color: var(--color-text-main);
+      font-size: 0.8125rem;
+      outline: none;
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+
+    .param-group input:focus {
+      border-color: var(--color-primary);
+      box-shadow: 0 0 0 2px rgba(74, 117, 187, 0.15);
+    }
+
+    /* 卡片底部操作 */
+    .case-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: auto;
+      padding-top: 10px;
+      border-top: 1px solid var(--color-border-tab);
+    }
+
+    .switch-label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.8125rem;
+      color: var(--color-text-regular);
+      cursor: pointer;
+    }
+
+    .switch-label input[type="checkbox"] {
+      cursor: pointer;
+    }
+
+    .case-result-box {
+      font-size: 0.75rem;
+      border-radius: 4px;
+      padding: 8px 10px;
+      background: var(--color-bg-table-header);
+      border: 1px solid var(--color-border-card);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .result-summary {
+      color: var(--color-text-main);
+      font-weight: 500;
+    }
+
+    .result-error {
+      color: var(--color-danger);
+      font-family: Consolas, monospace;
+      max-height: 80px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-all;
+      background: var(--color-danger-bg);
+      padding: 4px 6px;
+      border-radius: 4px;
+    }
+
+    /* 实时日志抽屉 */
+    .log-drawer {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      background-color: var(--color-bg-white);
+      border-top: 2px solid var(--color-brand-dark);
+      box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.08);
+      z-index: 100;
+      transition: height 0.3s ease;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .log-drawer.collapsed {
+      height: 42px;
+    }
+
+    .log-drawer.expanded {
+      height: 380px;
+    }
+
+    .log-header {
+      background-color: var(--color-bg-table-header);
+      padding: 8px 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--color-border-card);
+      user-select: none;
+      cursor: pointer;
+    }
+
+    .log-title {
+      font-size: 0.875rem;
+      font-weight: 700;
+      color: var(--color-brand-dark);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .log-tabs {
+      display: flex;
+      gap: 8px;
+    }
+
+    .log-tab-btn {
+      background: var(--color-bg-white);
+      color: var(--color-text-regular);
+      border: 1px solid var(--color-border-base);
+      border-radius: 4px;
+      padding: 4px 10px;
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+
+    .log-tab-btn.active {
+      background: var(--color-brand-dark);
+      color: #FFFFFF;
+      border-color: var(--color-brand-dark);
+    }
+
+    .log-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 16px;
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 0.8125rem;
+      line-height: 1.5;
+      color: #d1d5db;
+      background-color: #1a1d24;
+    }
+
+    .log-line {
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+
+    .log-info {
+      color: #60a5fa;
+    }
+
+    .log-warn {
+      color: var(--color-warning);
+    }
+
+    .log-error {
+      color: var(--color-danger);
+    }
+
+    .log-success {
+      color: var(--color-success);
+    }
+
+    /* 全局配置面板 */
+    .config-panel {
+      background: var(--color-bg-white);
+      border: 1px solid var(--color-border-card);
+      border-radius: 8px;
+      padding: 24px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .config-group {
+      margin-bottom: 20px;
+    }
+
+    .config-group-title {
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: var(--color-brand-dark);
+      margin-bottom: 14px;
+      border-bottom: 1px solid var(--color-border-tab);
+      padding-bottom: 8px;
+    }
+
+    .config-form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 16px;
+    }
+
+    .form-item {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .form-item label {
+      font-size: 0.8125rem;
+      color: var(--color-text-regular);
+      font-weight: 500;
+    }
+
+    .form-item input {
+      background: var(--color-bg-white);
+      border: 1px solid var(--color-border-base);
+      border-radius: 4px;
+      padding: 8px 10px;
+      color: var(--color-text-main);
+      font-size: 0.875rem;
+      outline: none;
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+
+    .form-item input:focus {
+      border-color: var(--color-primary);
+      box-shadow: 0 0 0 2px rgba(74, 117, 187, 0.15);
+    }
+
+    /* 通知 Toast */
+    #toast {
+      position: fixed;
+      top: 20px;
+      right: 20px;
+      background: var(--color-brand-dark);
+      color: #FFFFFF;
+      padding: 12px 20px;
+      border-radius: 6px;
+      box-shadow: var(--shadow-lg);
+      border-left: 4px solid var(--color-primary-light);
+      font-size: 0.875rem;
+      z-index: 9999;
+      opacity: 0;
+      transform: translateY(-10px);
+      transition: all 0.25s ease;
+      pointer-events: none;
+    }
+
+    #toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  </style>
+</head>
+
+<body>
+
+  <!-- 顶部导航栏 -->
+  <header>
+    <div class="brand">
+      <h1>TLQ-CN 云原生消息中间件测试平台</h1>
+      <span class="badge-env" id="envBadge">连接就绪</span>
+    </div>
+    <div class="header-actions">
+      <button class="btn-primary" id="btnRunAll">
+        <span>🚀 一键执行开启用例</span>
+      </button>
+      <button class="btn-success" id="btnSaveConfig">
+        <span>💾 保存当前配置</span>
+      </button>
+      <button class="btn-danger" id="btnStop" style="display:none;">
+        <span>🛑 终止执行</span>
+      </button>
+      <button class="btn-secondary" id="btnRefresh">
+        <span>🔄 刷新</span>
+      </button>
+      <button class="btn-secondary" id="btnToggleLog">
+        <span>📜 实时日志</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- 主体区域 -->
+  <main class="container">
+
+    <!-- 统计指标卡 -->
+    <section class="stats-bar">
+      <div class="stat-card">
+        <span class="stat-title">已注册用例总数</span>
+        <div class="stat-value stat-total" id="statTotal">--</div>
+      </div>
+      <div class="stat-card">
+        <span class="stat-title">执行成功用例</span>
+        <div class="stat-value stat-success" id="statSuccess">0</div>
+      </div>
+      <div class="stat-card">
+        <span class="stat-title">执行失败用例</span>
+        <div class="stat-value stat-failed" id="statFailed">0</div>
+      </div>
+      <div class="stat-card">
+        <span class="stat-title">正在执行状态</span>
+        <div class="stat-value stat-running" id="statRunning">空闲</div>
+      </div>
+    </section>
+
+    <!-- 分类标签导航 -->
+    <nav class="tabs-nav">
+      <button class="tab-btn active" data-tab="FUNCTION">📌 原生功能测试 (27项)</button>
+      <button class="tab-btn" data-tab="ROT">🚀 RocketMQ 适配 (Rot)</button>
+      <button class="tab-btn" data-tab="AOT">🐇 AMQP 适配 (Aot)</button>
+      <button class="tab-btn" data-tab="KOT">⚡ Kafka 适配 (Kot)</button>
+      <button class="tab-btn" data-tab="MOT">📡 MQTT 适配 (Mot)</button>
+      <button class="tab-btn" data-tab="JMS">☕ JMS 规范 (Jms)</button>
+      <button class="tab-btn" data-tab="PERF">📊 性能基准压测 (Perf)</button>
+      <button class="tab-btn" data-tab="SETTINGS">⚙️ 全局集群与连接配置</button>
+    </nav>
+
+    <!-- 协议连接参数动态信息条 -->
+    <div class="protocol-endpoint-bar" id="endpointBar"></div>
+
+    <!-- 工具过滤栏 -->
+    <div class="toolbar" id="toolbarArea">
+      <div class="search-box">
+        <input type="text" id="searchInput" placeholder="搜索测试用例名称、POC章节或Key...">
+      </div>
+      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+        <label class="switch-label" style="font-weight: 600; color: var(--color-text-main); user-select: none;">
+          <input type="checkbox" id="masterCheck">
+          <span>全选当前页 (<span id="currentCount">0</span>项)</span>
+        </label>
+        <span
+          style="font-size:0.8125rem; color:var(--color-brand-dark); background:var(--color-primary-light); padding:4px 10px; border-radius:4px; border:1px solid rgba(74, 117, 187, 0.25);">
+          已选 <span id="selectedCount" style="color:var(--color-primary); font-weight:700;">0</span> 项
+        </span>
+        <button class="btn-secondary" id="btnSelectAll">全选本页</button>
+        <button class="btn-secondary" id="btnUnselectAll">取消全选</button>
+        <button class="btn-primary" id="btnRunSelected" disabled>
+          <span>⚡ 批量执行选中项</span>
+        </button>
+        <button class="btn-secondary" id="btnClearResults">清空结果看板</button>
+      </div>
+    </div>
+
+    <!-- 用例展示卡片网格 -->
+    <section class="case-grid" id="caseGrid">
+      <!-- 动态通过 JS 渲染用例卡片 -->
+    </section>
+
+    <!-- 全局配置面板（Tab = SETTINGS 时展示） -->
+    <section class="config-panel" id="configPanel" style="display:none;">
+      <!-- 动态渲染全局配置表单 -->
+    </section>
+
+  </main>
+
+  <!-- 底部实时日志抽屉 -->
+  <aside class="log-drawer collapsed" id="logDrawer">
+    <div class="log-header" id="logHeader">
+      <div class="log-title">
+        <span>📜 实时执行日志</span>
+        <div class="log-tabs" onclick="event.stopPropagation();">
+          <button class="log-tab-btn active" data-log="function">功能测试 (function)</button>
+          <button class="log-tab-btn" data-log="protocol">协议测试 (protocol)</button>
+          <button class="log-tab-btn" data-log="perf_producer">性能生产 (perf_producer)</button>
+          <button class="log-tab-btn" data-log="perf_consumer">性能消费 (perf_consumer)</button>
+          <button class="log-tab-btn" data-log="app">全局日志 (app)</button>
+        </div>
+      </div>
+      <div style="display:flex; align-items:center; gap:8px;">
+        <label style="font-size:0.75rem; color:#94a3b8; display:flex; align-items:center; gap:4px;"
+          onclick="event.stopPropagation();">
+          <input type="checkbox" id="autoScrollCheck" checked> 自动滚底
+        </label>
+        <button class="btn-secondary" style="padding:2px 8px; font-size:0.75rem;" id="btnClearLog"
+          onclick="event.stopPropagation();">清空</button>
+        <button class="btn-secondary" style="padding:2px 8px; font-size:0.75rem;" id="btnCopyLog"
+          onclick="event.stopPropagation();">📋 复制</button>
+        <button class="btn-secondary" style="padding:2px 8px; font-size:0.75rem;" id="btnDownloadLog"
+          onclick="event.stopPropagation();">💾 下载</button>
+        <span id="logToggleIcon" style="font-size:0.875rem; color:#94a3b8;">▲ 展开</span>
+      </div>
+    </div>
+    <div class="log-body" id="logBody">
+      <div class="log-line">[系统准备就绪] 正在监控测试日志输出...</div>
+    </div>
+  </aside>
+
+  <!-- 提示浮层 -->
+  <div id="toast"></div>
+
+  <script>
+    // 状态管理
+    const state = {
+      cases: [],
+      results: {},
+      config: null,
+      currentTab: 'FUNCTION',
+      activeLogType: 'function',
+      searchKeyword: '',
+      isBusy: false,
+      currentRunningKey: null,
+      selectedCaseKeys: new Set(),
+      pollTimer: null,
+      logTimer: null
+    };
+
+    // DOM 元素引用
+    const el = {
+      caseGrid: document.getElementById('caseGrid'),
+      configPanel: document.getElementById('configPanel'),
+      toolbarArea: document.getElementById('toolbarArea'),
+      statTotal: document.getElementById('statTotal'),
+      statSuccess: document.getElementById('statSuccess'),
+      statFailed: document.getElementById('statFailed'),
+      statRunning: document.getElementById('statRunning'),
+      envBadge: document.getElementById('envBadge'),
+      searchInput: document.getElementById('searchInput'),
+      masterCheck: document.getElementById('masterCheck'),
+      currentCount: document.getElementById('currentCount'),
+      selectedCount: document.getElementById('selectedCount'),
+      btnRunAll: document.getElementById('btnRunAll'),
+      btnSaveConfig: document.getElementById('btnSaveConfig'),
+      btnStop: document.getElementById('btnStop'),
+      btnRefresh: document.getElementById('btnRefresh'),
+      btnToggleLog: document.getElementById('btnToggleLog'),
+      btnSelectAll: document.getElementById('btnSelectAll'),
+      btnUnselectAll: document.getElementById('btnUnselectAll'),
+      btnRunSelected: document.getElementById('btnRunSelected'),
+      btnClearResults: document.getElementById('btnClearResults'),
+      logDrawer: document.getElementById('logDrawer'),
+      logHeader: document.getElementById('logHeader'),
+      logBody: document.getElementById('logBody'),
+      logToggleIcon: document.getElementById('logToggleIcon'),
+      autoScrollCheck: document.getElementById('autoScrollCheck'),
+      btnClearLog: document.getElementById('btnClearLog'),
+      btnCopyLog: document.getElementById('btnCopyLog'),
+      btnDownloadLog: document.getElementById('btnDownloadLog'),
+      toast: document.getElementById('toast')
+    };
+
+    const PARAM_LABELS = {
+      topic: 'Topic 主题',
+      msgNum: '消息数量',
+      consumerNum: '消费者并发数',
+      topicPartitionNum: 'Topic分区数',
+      partitionNum: 'Topic分区数',
+      ttlSec: 'TTL生存期(秒)',
+      delaySec: '延迟时长(秒)',
+      delays: '多档延迟(秒)',
+      countPerLevel: '每档消息条数',
+      scheduleDelaySec: '定时延迟(秒)',
+      seekIndex: '回溯目标序号',
+      readerCount: '广播Reader数',
+      maxRedeliveries: '最大重试转死信',
+      maxRetry: '重试成功次数',
+      nackDelaySec: 'NACK重投间隔(秒)',
+      msgPerKey: '每Key消息条数',
+      failSeq: '模拟失败序号',
+      publicKeyPath: 'SM2公钥路径',
+      privateKeyPath: 'SM2私钥路径',
+      serviceUrl: '集群连接地址',
+      priorityCount: '优先级队列数',
+      batchSize: '批量打包大小',
+      maxSizeByte: '最大报文(字节)',
+      maxPending: '背压阈值(条)',
+      msgSize: '单包字节(B)',
+      testDurationMs: '测试时长(ms)',
+      slowConsumeSleepMs: '慢消费间隔(ms)',
+      sqlExpr: 'SQL92过滤表达式',
+      exchange: '交换机名称',
+      queue: '队列名称',
+      routingKey: '路由键 (RoutingKey)',
+      routingKeys: '路由键列表',
+      tag: 'Tag 标签',
+      consumerGroup: '消费组名称',
+      producerGroup: '生产组名称',
+      qos: 'QoS 等级',
+      producerNum: '生产者数量',
+      perProducerThreadNum: '单生产线程数',
+      virtualHost: '虚拟主机 (vhost)',
+      username: '认证用户名 (Username)',
+      password: '认证密码 (Password)',
+      boundPattern: '绑定通配符模式',
+      publishRoutingKey: '实际发布路由键',
+      url: '连接地址 (URL)',
+      testTimePerCase: '单轮压测时长(ms)'
+    };
+
+    // 初始化加载
+    async function init() {
+      await loadConfig();
+      await loadCases();
+      await loadResults();
+      render();
+      startPolling();
+    }
+
+    // 显示 Toast
+    function showToast(msg, duration = 3000) {
+      el.toast.textContent = msg;
+      el.toast.classList.add('show');
+      setTimeout(() => el.toast.classList.remove('show'), duration);
+    }
+
+    // 加载配置
+    async function loadConfig() {
+      try {
+        const res = await fetch('/api/config');
+        if (res.ok) {
+          state.config = await res.json();
+          if (state.config && state.config.client) {
+            const url = state.config.client.serviceUrl || '已连接';
+            el.envBadge.textContent = url;
+            el.envBadge.title = `协议连接: ${url}\nHTTP管理: ${state.config.client.serviceHttpUrl || '未配置'}`;
+          }
+          renderEndpointBar();
+        }
+      } catch (err) {
+        console.error('加载配置失败', err);
+      }
+    }
+
+    // 加载用例列表
+    async function loadCases() {
+      try {
+        const res = await fetch('/api/test/cases');
+        if (res.ok) {
+          state.cases = await res.json();
+          el.statTotal.textContent = state.cases.length;
+          updateTabBadges();
+        }
+      } catch (err) {
+        console.error('加载用例失败', err);
+      }
+    }
+
+    // 动态刷新各分类选项卡用例数徽标
+    function updateTabBadges() {
+      const counts = {};
+      state.cases.forEach(c => {
+        counts[c.category] = (counts[c.category] || 0) + 1;
+      });
+      document.querySelectorAll('.tab-btn[data-tab]').forEach(btn => {
+        const tab = btn.getAttribute('data-tab');
+        if (tab === 'SETTINGS') return;
+        const cnt = counts[tab] || 0;
+        let baseText = btn.getAttribute('data-base-text');
+        if (!baseText) {
+          baseText = btn.textContent.replace(/\(.*?\)/, '').trim();
+          btn.setAttribute('data-base-text', baseText);
+        }
+        btn.textContent = `${baseText} (${cnt}项)`;
+      });
+    }
+
+    // 加载执行结果与状态
+    async function loadResults() {
+      try {
+        const [resResults, resStatus] = await Promise.all([
+          fetch('/api/test/results'),
+          fetch('/api/test/status')
+        ]);
+
+        if (resResults.ok) {
+          state.results = await resResults.json();
+        }
+
+        if (resStatus.ok) {
+          const statusData = await resStatus.json();
+          state.isBusy = statusData.isBusy;
+          state.currentRunningKey = statusData.currentRunningCaseKey;
+
+          if (state.isBusy) {
+            el.statRunning.textContent = '运行中: ' + (state.currentRunningKey || '执行中');
+            el.statRunning.className = 'stat-value stat-running';
+            el.btnStop.style.display = 'inline-flex';
+          } else {
+            el.statRunning.textContent = '空闲';
+            el.statRunning.className = 'stat-value stat-success';
+            el.btnStop.style.display = 'none';
+          }
+        }
+
+        updateStatsSummary();
+      } catch (err) {
+        console.error('加载结果失败', err);
+      }
+    }
+
+    // 统计指标刷新
+    function updateStatsSummary() {
+      let successCount = 0;
+      let failedCount = 0;
+      Object.values(state.results).forEach(r => {
+        if (r.status === 'SUCCESS') successCount++;
+        if (r.status === 'FAILED') failedCount++;
+      });
+      el.statSuccess.textContent = successCount;
+      el.statFailed.textContent = failedCount;
+    }
+
+    // 渲染各协议 Tab 当前连接参数与地址横幅
+    function renderEndpointBar() {
+      const bar = document.getElementById('endpointBar');
+      if (!bar) return;
+
+      const c = state.config || {};
+      const tab = state.currentTab;
+
+      let badge = '';
+      let items = [];
+
+      switch (tab) {
+        case 'FUNCTION':
+          badge = 'TLQCN 原生协议';
+          items = [
+            { label: '服务连接 (Service URL)', value: c.client?.serviceUrl || '未配置' },
+            { label: '管理服务 (HTTP Admin)', value: c.client?.serviceHttpUrl || '未配置' },
+            { label: '默认主题 (Topic)', value: c.functionTestConfig?.topic || 'function_test1' },
+            { label: '默认消费组', value: c.functionTestConfig?.consumerGroup || 'cg_function' }
+          ];
+          break;
+
+        case 'ROT':
+          badge = 'RocketMQ (Rot)';
+          items = [
+            { label: 'NameServer 地址 (URL)', value: c.rotTestConfig?.url || '未配置' },
+            { label: '默认主题 (Topic)', value: c.rotTestConfig?.topic || 'rot_test1' },
+            { label: '消费组', value: c.rotTestConfig?.consumerGroup || 'rot_consumer_group' },
+            { label: '生产组', value: c.rotTestConfig?.producerGroup || 'rot_producer_group' },
+            { label: 'Tag 标签', value: c.rotTestConfig?.tag || '*' }
+          ];
+          break;
+
+        case 'AOT':
+          badge = 'AMQP / RabbitMQ (Aot)';
+          items = [
+            { label: 'Broker 地址 (URL)', value: c.aotTestConfig?.url || '未配置' },
+            { label: '虚拟主机 (VirtualHost)', value: c.aotTestConfig?.virtualHost || '/' },
+            { label: '认证账号 (Username)', value: c.aotTestConfig?.username || 'guest' },
+            { label: '默认交换机 (Exchange)', value: c.aotTestConfig?.exchangeName || 'exchange1' },
+            { label: '默认队列 (Queue)', value: c.aotTestConfig?.queueName || 'queue1' },
+            { label: '路由键 (RoutingKeys)', value: c.aotTestConfig?.routingKeys || '未配置' }
+          ];
+          break;
+
+        case 'KOT':
+          badge = 'Kafka (Kot)';
+          items = [
+            { label: 'Bootstrap Servers (URL)', value: c.kotTestConfig?.url || '未配置' },
+            { label: '默认主题 (Topic)', value: c.kotTestConfig?.topic || 'test3' },
+            { label: '单批消息条数', value: (c.kotTestConfig?.msgNum ?? 10) + ' 条' }
+          ];
+          break;
+
+        case 'MOT':
+          badge = 'MQTT (Mot)';
+          items = [
+            { label: 'MQTT Broker 地址 (URL)', value: c.motTestConfig?.url || '未配置' },
+            { label: '目标主题 (Topic)', value: c.motTestConfig?.topic || '未配置' },
+            { label: '服务质量 QoS', value: 'QoS ' + (c.motTestConfig?.qos ?? 1) }
+          ];
+          break;
+
+        case 'JMS':
+          badge = 'JMS 2.0 规范 (Jms)';
+          items = [
+            { label: 'Broker 服务地址 (URL)', value: c.jmsTestConfig?.brokerServiceUrl || '未配置' },
+            { label: 'Web 服务地址 (Admin URL)', value: c.jmsTestConfig?.webServiceUrl || '未配置' },
+            { label: '默认主题 (Topic)', value: c.jmsTestConfig?.topic || 'jms_test1' }
+          ];
+          break;
+
+        case 'PERF':
+          badge = 'TLQCN 性能基准压测 (POC 第9章)';
+          items = [
+            { label: '集群服务地址 (Service URL)', value: c.client?.serviceUrl || '未配置' },
+            { label: '压测目标主题 (Topic)', value: c.perfParamConfigs?.topic || 'perf_topic' },
+            { label: '单轮执行时长', value: ((c.perfParamConfigs?.testTimePerCase || 600000) / 1000) + ' 秒' },
+            { label: '指标采样间隔', value: ((c.perfParamConfigs?.logInterval || 10000) / 1000) + ' 秒' }
+          ];
+          break;
+
+        case 'SETTINGS':
+          badge = '全局集群与连接配置';
+          items = [
+            { label: '配置说明', value: '集中修改各协议连接参数并持久化至 application.yml' }
+          ];
+          break;
+      }
+
+      const itemsHtml = items.map(item => `
+        <div class="endpoint-item">
+          <span class="endpoint-label">${escapeHtml(item.label)}:</span>
+          <span class="endpoint-value" title="${escapeHtml(String(item.value))}">${escapeHtml(String(item.value))}</span>
+        </div>
+      `).join('');
+
+      bar.innerHTML = `
+        <div class="endpoint-info-left">
+          <span class="endpoint-badge">🔗 ${badge}</span>
+          ${itemsHtml}
+        </div>
+        ${tab !== 'SETTINGS' ? `
+          <button class="endpoint-action-btn" onclick="switchTab('SETTINGS')">
+            <span>⚙️ 修改此协议连接配置</span>
+          </button>
+        ` : ''}
+      `;
+    }
+
+    // 渲染主视图
+    function render() {
+      renderEndpointBar();
+      if (state.currentTab === 'SETTINGS') {
+        el.toolbarArea.style.display = 'none';
+        el.caseGrid.style.display = 'none';
+        el.configPanel.style.display = 'block';
+        renderConfigPanel();
+      } else {
+        el.toolbarArea.style.display = 'flex';
+        el.caseGrid.style.display = 'grid';
+        el.configPanel.style.display = 'none';
+        renderCaseGrid();
+      }
+    }
+
+    // 渲染测试用例网格
+    function renderCaseGrid() {
+      const keyword = state.searchKeyword.toLowerCase();
+      const filtered = state.cases.filter(c => {
+        const matchTab = c.category === state.currentTab;
+        const matchSearch = !keyword ||
+          c.name.toLowerCase().includes(keyword) ||
+          c.caseKey.toLowerCase().includes(keyword) ||
+          (c.pocSection && c.pocSection.toLowerCase().includes(keyword));
+        return matchTab && matchSearch;
+      });
+
+      if (filtered.length === 0) {
+        el.caseGrid.innerHTML = `
+          <div style="grid-column: 1/-1; text-align:center; padding: 60px 20px; color: #64748b;">
+            <p style="font-size: 1.1rem; margin-bottom: 8px;">未找到匹配的测试用例</p>
+            <p style="font-size: 0.85rem;">当前分类: ${state.currentTab}，请检查过滤条件或搜索关键词</p>
+          </div>
+        `;
+        updateSelectionUI();
+        return;
+      }
+
+      el.caseGrid.innerHTML = filtered.map(c => {
+        const result = state.results[c.caseKey] || {};
+        const isRunning = state.isBusy && state.currentRunningKey === c.caseKey;
+        const status = isRunning ? 'RUNNING' : (result.status || 'IDLE');
+        const isChecked = state.selectedCaseKeys.has(c.caseKey) ? 'checked' : '';
+
+        let statusBadgeClass = 'status-idle';
+        let statusText = '未执行';
+        let cardBorderClass = '';
+
+        if (status === 'RUNNING') {
+          statusBadgeClass = 'status-running';
+          statusText = '执行中...';
+          cardBorderClass = 'running';
+        } else if (status === 'SUCCESS') {
+          statusBadgeClass = 'status-success';
+          statusText = '通过 (SUCCESS)';
+          cardBorderClass = 'success-card';
+        } else if (status === 'FAILED') {
+          statusBadgeClass = 'status-failed';
+          statusText = '失败 (FAILED)';
+          cardBorderClass = 'failed-card';
+        }
+
+        // 渲染参数输入框
+        const params = c.params || {};
+        const paramKeys = Object.keys(params);
+        let paramsHtml = '';
+        if (paramKeys.length > 0) {
+          paramsHtml = `
+            <div class="params-panel">
+              ${paramKeys.map(k => {
+            const labelText = PARAM_LABELS[k] || k;
+            const isWide = k === 'sqlExpr' || k === 'delays' || k === 'publicKeyPath' || k === 'privateKeyPath' || k === 'serviceUrl';
+            return `
+                <div class="param-group ${isWide ? 'full-width' : ''}">
+                  <label title="参数键: ${k}">${labelText} <span style="opacity:0.6;font-size:0.65rem;">(${k})</span></label>
+                  <input type="text" data-case="${c.caseKey}" data-param="${k}" value="${params[k] ?? ''}" title="参数Key: ${k}">
+                </div>
+              `;
+          }).join('')}
+            </div>
+          `;
+        }
+
+        // 结果与异常摘要
+        let resultHtml = '';
+        if (result.status) {
+          resultHtml = `
+            <div class="case-result-box">
+              <div style="display:flex; justify-content:space-between;">
+                <span class="result-summary">${result.summary || '执行完毕'}</span>
+                <span style="color:var(--color-primary); font-weight:600;">${result.durationMs ? result.durationMs + 'ms' : ''}</span>
+              </div>
+              ${result.errorMessage ? `<div class="result-error">错误: ${result.errorMessage}</div>` : ''}
+            </div>
+          `;
+        }
+
+        return `
+          <div class="case-card ${cardBorderClass}" id="card-${c.caseKey}">
+            <div class="case-header">
+              <div style="display:flex; align-items:flex-start; gap:8px;">
+                <input type="checkbox" class="case-select-check" data-case="${c.caseKey}" ${isChecked} style="margin-top:4px; cursor:pointer;">
+                <div class="case-title-area">
+                  <span class="case-tag">${c.pocSection || 'POC'}</span>
+                  <span class="case-name">${c.name}</span>
+                  <span class="case-key">${c.caseKey}</span>
+                </div>
+              </div>
+              <span class="status-badge ${statusBadgeClass}">${statusText}</span>
+            </div>
+
+            <div class="case-desc">${c.description || ''}</div>
+
+            ${paramsHtml}
+            ${resultHtml}
+
+            <div class="case-footer">
+              <label class="switch-label">
+                <input type="checkbox" onchange="toggleCaseSwitch('${c.caseKey}', this.checked)" ${c.enabled ? 'checked' : ''}>
+                <span>开机自启开启</span>
+              </label>
+              <div style="display:flex; gap:6px;">
+                <button class="btn-primary btn-run-case" style="padding:6px 12px; font-size:0.8125rem;" 
+                  onclick="runCase('${c.caseKey}')" ${isRunning ? 'disabled' : ''}>
+                  <span>${isRunning ? '⏳ 执行中' : '⚡ 运行'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      updateSelectionUI();
+    }
+
+    // 渲染全局配置表单
+    function renderConfigPanel() {
+      if (!state.config) return;
+      const c = state.config;
+      const client = c.client || {};
+      const failover = client.failoverConfig || {};
+      const func = c.functionTestConfig || {};
+      const rot = c.rotTestConfig || {};
+      const aot = c.aotTestConfig || {};
+      const kot = c.kotTestConfig || {};
+      const mot = c.motTestConfig || {};
+      const jms = c.jmsTestConfig || {};
+      const perf = c.perfParamConfigs || {};
+
+      el.configPanel.innerHTML = `
+        <div class="config-group">
+          <div class="config-group-title">1. 集群基础连接配置 (Client)</div>
+          <div class="config-form-grid">
+            <div class="form-item">
+              <label>Service URL (协议地址，用于生产/消费连接)</label>
+              <input type="text" id="cfg-client-serviceUrl" value="${client.serviceUrl || ''}" placeholder="tlqcn://10.10.22.133:27294">
+            </div>
+            <div class="form-item">
+              <label>Service HTTP URL (HTTP管理地址，用于Topic创建与清理)</label>
+              <input type="text" id="cfg-client-serviceHttpUrl" value="${client.serviceHttpUrl || ''}" placeholder="http://10.10.22.133:22817">
+            </div>
+          </div>
+        </div>
+
+        <div class="config-group">
+          <div class="config-group-title">2. 主备集群容灾自动切换配置 (Failover Config - POC 5.1 / 3.24)</div>
+          <div class="config-form-grid">
+            <div class="form-item">
+              <label>Primary URL (主集群服务连接地址)</label>
+              <input type="text" id="cfg-client-primaryUrl" value="${failover.primaryUrl || ''}">
+            </div>
+            <div class="form-item">
+              <label>Primary HTTP URL (主集群管理服务地址)</label>
+              <input type="text" id="cfg-client-primaryHttpUrl" value="${failover.primaryHttpUrl || ''}">
+            </div>
+            <div class="form-item">
+              <label>Secondary URL (备集群服务连接地址)</label>
+              <input type="text" id="cfg-client-secondaryUrl" value="${failover.secondaryUrl || ''}">
+            </div>
+            <div class="form-item">
+              <label>Secondary HTTP URL (备集群管理服务地址)</label>
+              <input type="text" id="cfg-client-secondaryHttpUrl" value="${failover.secondaryHttpUrl || ''}">
+            </div>
+          </div>
+        </div>
+
+        <div class="config-group">
+          <div class="config-group-title">3. 原生功能测试全局参数 (Function Test)</div>
+          <div class="config-form-grid">
+            <div class="form-item">
+              <label>默认 Topic</label>
+              <input type="text" id="cfg-func-topic" value="${func.topic || ''}">
+            </div>
+            <div class="form-item">
+              <label>默认消息数量 (msgNum)</label>
+              <input type="number" id="cfg-func-msgNum" value="${func.msgNum ?? 500}">
+            </div>
+            <div class="form-item">
+              <label>Topic 分区数 (topicPartitionNum)</label>
+              <input type="number" id="cfg-func-partitionNum" value="${func.topicPartitionNum ?? 3}">
+            </div>
+            <div class="form-item">
+              <label>消费者并发数 (consumerNum)</label>
+              <input type="number" id="cfg-func-consumerNum" value="${func.consumerNum ?? 1}">
+            </div>
+          </div>
+        </div>
+
+        <div class="config-group">
+          <div class="config-group-title">4. 各协议适配连接参数</div>
+          <div class="config-form-grid">
+            <div class="form-item">
+              <label>RocketMQ NameServer (Rot)</label>
+              <input type="text" id="cfg-rot-url" value="${rot.url || ''}">
+            </div>
+            <div class="form-item">
+              <label>RabbitMQ Broker URL (Aot)</label>
+              <input type="text" id="cfg-aot-url" value="${aot.url || ''}">
+            </div>
+            <div class="form-item">
+              <label>RabbitMQ VirtualHost (Aot 虚拟主机)</label>
+              <input type="text" id="cfg-aot-virtualHost" value="${aot.virtualHost || '/'}" placeholder="例如: / 或 vhost1">
+            </div>
+            <div class="form-item">
+              <label>RabbitMQ Username (Aot 认证账号)</label>
+              <input type="text" id="cfg-aot-username" value="${aot.username || 'guest'}" placeholder="例如: guest">
+            </div>
+            <div class="form-item">
+              <label>RabbitMQ Password (Aot 认证密码)</label>
+              <input type="text" id="cfg-aot-password" value="${aot.password || 'guest'}" placeholder="例如: guest">
+            </div>
+            <div class="form-item">
+              <label>Kafka Bootstrap Servers (Kot)</label>
+              <input type="text" id="cfg-kot-url" value="${kot.url || ''}">
+            </div>
+            <div class="form-item">
+              <label>MQTT Broker URL (Mot)</label>
+              <input type="text" id="cfg-mot-url" value="${mot.url || ''}">
+            </div>
+            <div class="form-item">
+              <label>JMS Broker Service URL (Jms)</label>
+              <input type="text" id="cfg-jms-brokerUrl" value="${jms.brokerServiceUrl || ''}">
+            </div>
+            <div class="form-item">
+              <label>JMS Web Service URL (Jms 管理地址)</label>
+              <input type="text" id="cfg-jms-webUrl" value="${jms.webServiceUrl || ''}">
+            </div>
+          </div>
+        </div>
+
+        <div class="config-group">
+          <div class="config-group-title">5. 性能压测参数 (Perf)</div>
+          <div class="config-form-grid">
+            <div class="form-item">
+              <label>压测 Topic</label>
+              <input type="text" id="cfg-perf-topic" value="${perf.topic || ''}">
+            </div>
+            <div class="form-item">
+              <label>单用例执行时长 (ms)</label>
+              <input type="number" id="cfg-perf-duration" value="${perf.testTimePerCase ?? 600000}">
+            </div>
+            <div class="form-item">
+              <label>指标日志采样间隔 (ms)</label>
+              <input type="number" id="cfg-perf-logInterval" value="${perf.logInterval ?? 10000}">
+            </div>
+          </div>
+        </div>
+
+        <div style="margin-top: 24px; display: flex; gap: 12px; align-items: center;">
+          <button class="btn-success" onclick="saveGlobalConfigForm()" style="padding: 10px 20px; font-size: 0.95rem;">
+            <span>💾 立即保存并更新全部配置 (实时重连并写入 application.yml)</span>
+          </button>
+        </div>
+      `;
+    }
+
+    // 保存全局配置表单
+    async function saveGlobalConfigForm() {
+      if (!state.config) return;
+      const elServiceUrl = document.getElementById('cfg-client-serviceUrl');
+      if (!elServiceUrl) {
+        switchTab('SETTINGS');
+        showToast('已切换至全局配置面板，请修改后点击保存');
+        return;
+      }
+
+      try {
+        if (!state.config.client) state.config.client = {};
+        state.config.client.serviceUrl = document.getElementById('cfg-client-serviceUrl').value.trim();
+        state.config.client.serviceHttpUrl = document.getElementById('cfg-client-serviceHttpUrl').value.trim();
+
+        if (!state.config.client.failoverConfig) state.config.client.failoverConfig = {};
+        const elPriUrl = document.getElementById('cfg-client-primaryUrl');
+        if (elPriUrl) state.config.client.failoverConfig.primaryUrl = elPriUrl.value.trim();
+        const elPriHttp = document.getElementById('cfg-client-primaryHttpUrl');
+        if (elPriHttp) state.config.client.failoverConfig.primaryHttpUrl = elPriHttp.value.trim();
+        const elSecUrl = document.getElementById('cfg-client-secondaryUrl');
+        if (elSecUrl) state.config.client.failoverConfig.secondaryUrl = elSecUrl.value.trim();
+        const elSecHttp = document.getElementById('cfg-client-secondaryHttpUrl');
+        if (elSecHttp) state.config.client.failoverConfig.secondaryHttpUrl = elSecHttp.value.trim();
+
+        if (!state.config.functionTestConfig) state.config.functionTestConfig = {};
+        state.config.functionTestConfig.topic = document.getElementById('cfg-func-topic').value.trim();
+        state.config.functionTestConfig.msgNum = parseInt(document.getElementById('cfg-func-msgNum').value) || 500;
+        state.config.functionTestConfig.topicPartitionNum = parseInt(document.getElementById('cfg-func-partitionNum').value) || 3;
+        state.config.functionTestConfig.consumerNum = parseInt(document.getElementById('cfg-func-consumerNum').value) || 1;
+
+        if (!state.config.rotTestConfig) state.config.rotTestConfig = {};
+        state.config.rotTestConfig.url = document.getElementById('cfg-rot-url').value.trim();
+
+        if (!state.config.aotTestConfig) state.config.aotTestConfig = {};
+        state.config.aotTestConfig.url = document.getElementById('cfg-aot-url').value.trim();
+        const elAotVh = document.getElementById('cfg-aot-virtualHost');
+        if (elAotVh) state.config.aotTestConfig.virtualHost = elAotVh.value.trim();
+        const elAotUser = document.getElementById('cfg-aot-username');
+        if (elAotUser) state.config.aotTestConfig.username = elAotUser.value.trim();
+        const elAotPass = document.getElementById('cfg-aot-password');
+        if (elAotPass) state.config.aotTestConfig.password = elAotPass.value.trim();
+
+        if (!state.config.kotTestConfig) state.config.kotTestConfig = {};
+        state.config.kotTestConfig.url = document.getElementById('cfg-kot-url').value.trim();
+
+        if (!state.config.motTestConfig) state.config.motTestConfig = {};
+        state.config.motTestConfig.url = document.getElementById('cfg-mot-url').value.trim();
+
+        if (!state.config.jmsTestConfig) state.config.jmsTestConfig = {};
+        state.config.jmsTestConfig.brokerServiceUrl = document.getElementById('cfg-jms-brokerUrl').value.trim();
+        const elJmsWeb = document.getElementById('cfg-jms-webUrl');
+        if (elJmsWeb) state.config.jmsTestConfig.webServiceUrl = elJmsWeb.value.trim();
+
+        if (!state.config.perfParamConfigs) state.config.perfParamConfigs = {};
+        state.config.perfParamConfigs.topic = document.getElementById('cfg-perf-topic').value.trim();
+        state.config.perfParamConfigs.testTimePerCase = parseInt(document.getElementById('cfg-perf-duration').value) || 600000;
+        state.config.perfParamConfigs.logInterval = parseInt(document.getElementById('cfg-perf-logInterval').value) || 10000;
+
+        showToast('正在保存配置并应用至集群连接与 application.yml ...');
+        const res = await fetch('/api/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(state.config)
+        });
+
+        if (res.ok) {
+          showToast('✅ 全局配置保存成功！已持久化并重载集群连接');
+          await loadConfig();
+          await loadCases();
+          renderConfigPanel();
+        } else {
+          const err = await res.json().catch(() => ({}));
+          showToast('❌ 保存失败: ' + (err.message || '未知错误'));
+        }
+      } catch (err) {
+        showToast('保存异常: ' + err.message);
+      }
+    }
+
+    // 单个用例开关切换
+    async function toggleCaseSwitch(caseKey, enabled) {
+      try {
+        const res = await fetch('/api/config/case-switch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ caseKey, enabled })
+        });
+        if (res.ok) {
+          const c = state.cases.find(x => x.caseKey === caseKey);
+          if (c) c.enabled = enabled;
+          showToast(`用例 [${caseKey}] 开关已更新为: ${enabled ? '开启' : '关闭'}`);
+        }
+      } catch (err) {
+        showToast('更新开关失败: ' + err.message);
+      }
+    }
+
+    // 运行单个用例（收集界面上的自定义参数）
+    async function runCase(caseKey) {
+      if (state.isBusy) {
+        showToast('已有测试任务正在执行，请稍候');
+        return;
+      }
+
+      // 根据用例类别智能切换日志选项卡
+      if (/^(rot|kot|mot|aot|jms)/i.test(caseKey)) {
+        switchLogTab('protocol');
+      } else if (/^perf/i.test(caseKey)) {
+        switchLogTab('app');
+      } else {
+        switchLogTab('function');
+      }
+
+      // 提取输入框中的临时参数
+      const overrideParams = {};
+      const inputs = document.querySelectorAll(`input[data-case="${caseKey}"][data-param]`);
+      inputs.forEach(input => {
+        const paramKey = input.getAttribute('data-param');
+        if (paramKey) {
+          overrideParams[paramKey] = input.value;
+        }
+      });
+
+      try {
+        showToast(`正在触发执行用例 [${caseKey}]...`);
+        const res = await fetch(`/api/test/run/${caseKey}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ overrideParams })
+        });
+
+        if (res.ok) {
+          // 展开日志面板
+          expandLogDrawer();
+          loadResults();
+        } else {
+          const errData = await res.json();
+          showToast('启动失败: ' + (errData.message || '未知错误'));
+        }
+      } catch (err) {
+        showToast('请求异常: ' + err.message);
+      }
+    }
+
+    // 批量运行选中的用例
+    async function runSelectedCases() {
+      if (state.selectedCaseKeys.size === 0) {
+        showToast('请先勾选需要批量执行的用例');
+        return;
+      }
+
+      if (state.isBusy) {
+        showToast('已有测试任务正在执行，请稍候');
+        return;
+      }
+
+      const caseKeys = Array.from(state.selectedCaseKeys);
+
+      // 提取界面上的输入参数
+      const caseOverrides = {};
+      caseKeys.forEach(key => {
+        const inputs = document.querySelectorAll(`input[data-case="${key}"][data-param]`);
+        if (inputs.length > 0) {
+          const params = {};
+          inputs.forEach(input => {
+            const pKey = input.getAttribute('data-param');
+            params[pKey] = input.value;
+          });
+          caseOverrides[key] = params;
+        }
+      });
+
+      // 智能切换日志分类
+      if (caseKeys.length > 0) {
+        const firstKey = caseKeys[0];
+        if (/^(rot|kot|mot|aot|jms)/i.test(firstKey)) switchLogTab('protocol');
+        else if (/^perf/i.test(firstKey)) switchLogTab('app');
+        else switchLogTab('function');
+      }
+
+      try {
+        showToast(`正在批量启动 ${caseKeys.length} 个用例...`);
+        const res = await fetch('/api/test/run-batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ caseKeys, caseOverrides })
+        });
+
+        if (res.ok) {
+          expandLogDrawer();
+          await loadResults();
+          updateCardsStatusInPlace();
+        } else {
+          const errData = await res.json().catch(() => ({}));
+          showToast('启动失败: ' + (errData.message || '未知错误'));
+        }
+      } catch (err) {
+        showToast('批量启动异常: ' + err.message);
+      }
+    }
+
+    // 一键运行所有已开启用例
+    async function runAllEnabled() {
+      try {
+        showToast('正在启动所有已开启用例...');
+        const res = await fetch('/api/test/run-all', { method: 'POST' });
+        if (res.ok) {
+          expandLogDrawer();
+          await loadResults();
+          updateCardsStatusInPlace();
+        } else {
+          const errData = await res.json();
+          showToast('启动失败: ' + (errData.message || '未知错误'));
+        }
+      } catch (err) {
+        showToast('启动异常: ' + err.message);
+      }
+    }
+
+    // 终止执行
+    async function stopTest() {
+      try {
+        const res = await fetch('/api/test/stop', { method: 'POST' });
+        const data = await res.json();
+        showToast(data.message || '已发送停止指令');
+        await loadResults();
+        updateCardsStatusInPlace();
+      } catch (err) {
+        showToast('终止失败: ' + err.message);
+      }
+    }
+
+    // 清空结果看板
+    async function clearResults() {
+      if (!confirm('确定要清空结果看板吗？')) return;
+      try {
+        await fetch('/api/test/clear', { method: 'POST' });
+        state.results = {};
+        updateCardsStatusInPlace();
+        updateStatsSummary();
+        showToast('结果看板已清空');
+      } catch (err) {
+        showToast('清空失败: ' + err.message);
+      }
+    }
+
+    // 更新选择状态及工具栏状态
+    function updateSelectionUI() {
+      const visibleCheckboxes = document.querySelectorAll('.case-select-check');
+      const totalVisible = visibleCheckboxes.length;
+      let checkedVisible = 0;
+      visibleCheckboxes.forEach(cb => {
+        if (cb.checked) checkedVisible++;
+      });
+
+      if (el.currentCount) el.currentCount.textContent = totalVisible;
+      if (el.selectedCount) el.selectedCount.textContent = state.selectedCaseKeys.size;
+
+      if (el.masterCheck) {
+        if (totalVisible === 0) {
+          el.masterCheck.checked = false;
+          el.masterCheck.indeterminate = false;
+        } else if (checkedVisible === totalVisible) {
+          el.masterCheck.checked = true;
+          el.masterCheck.indeterminate = false;
+        } else if (checkedVisible > 0) {
+          el.masterCheck.checked = false;
+          el.masterCheck.indeterminate = true;
+        } else {
+          el.masterCheck.checked = false;
+          el.masterCheck.indeterminate = false;
+        }
+      }
+
+      if (el.btnRunSelected) {
+        el.btnRunSelected.disabled = (state.selectedCaseKeys.size === 0 || state.isBusy);
+      }
+    }
+
+    // 增量原位更新卡片状态，绝不重构 DOM，保护用户输入与勾选状态
+    function updateCardsStatusInPlace() {
+      const cards = document.querySelectorAll('.case-card');
+      cards.forEach(card => {
+        const caseKey = card.id.replace('card-', '');
+        const result = state.results[caseKey] || {};
+        const isRunning = state.isBusy && state.currentRunningKey === caseKey;
+        const status = isRunning ? 'RUNNING' : (result.status || 'IDLE');
+
+        // 1. 边框状态
+        card.classList.remove('running', 'success-card', 'failed-card');
+        if (status === 'RUNNING') card.classList.add('running');
+        else if (status === 'SUCCESS') card.classList.add('success-card');
+        else if (status === 'FAILED') card.classList.add('failed-card');
+
+        // 2. 状态徽标
+        const badge = card.querySelector('.status-badge');
+        if (badge) {
+          badge.className = 'status-badge ' + (
+            status === 'RUNNING' ? 'status-running' :
+              status === 'SUCCESS' ? 'status-success' :
+                status === 'FAILED' ? 'status-failed' : 'status-idle'
+          );
+          badge.textContent = (
+            status === 'RUNNING' ? '执行中...' :
+              status === 'SUCCESS' ? '通过 (SUCCESS)' :
+                status === 'FAILED' ? '失败 (FAILED)' : '未执行'
+          );
+        }
+
+        // 3. 结果摘要面板
+        let resultBox = card.querySelector('.case-result-box');
+        if (result.status) {
+          const durationText = result.durationMs ? result.durationMs + 'ms' : '';
+          const summaryText = result.summary || '执行完毕';
+          const errorHtml = result.errorMessage ? `<div class="result-error">错误: ${escapeHtml(result.errorMessage)}</div>` : '';
+          const boxHtml = `
+            <div style="display:flex; justify-content:space-between;">
+              <span class="result-summary">${escapeHtml(summaryText)}</span>
+              <span style="color:var(--color-primary); font-weight:600;">${durationText}</span>
+            </div>
+            ${errorHtml}
+          `;
+          if (resultBox) {
+            resultBox.innerHTML = boxHtml;
+          } else {
+            const footer = card.querySelector('.case-footer');
+            resultBox = document.createElement('div');
+            resultBox.className = 'case-result-box';
+            resultBox.innerHTML = boxHtml;
+            card.insertBefore(resultBox, footer);
+          }
+        } else if (resultBox) {
+          resultBox.remove();
+        }
+
+        // 4. 运行按钮状态
+        const runBtn = card.querySelector('.btn-run-case');
+        if (runBtn) {
+          runBtn.disabled = isRunning || (state.isBusy && !isRunning);
+          runBtn.innerHTML = `<span>${isRunning ? '⏳ 执行中' : '⚡ 运行'}</span>`;
+        }
+      });
+
+      // 同步顶部工具栏的批量执行按钮状态
+      if (el.btnRunSelected) {
+        el.btnRunSelected.disabled = (state.selectedCaseKeys.size === 0 || state.isBusy);
+      }
+    }
+
+    // 轮询机制（每 1.5 秒更新一次结果和状态）
+    function startPolling() {
+      state.pollTimer = setInterval(async () => {
+        await loadResults();
+        // 原位增量刷新卡片状态，绝不重新渲染整个网格
+        updateCardsStatusInPlace();
+      }, 1500);
+
+      // 日志定时刷新
+      state.logTimer = setInterval(() => {
+        if (!el.logDrawer.classList.contains('collapsed')) {
+          fetchLogs();
+        }
+      }, 2000);
+    }
+
+    // 拉取实时日志
+    async function fetchLogs() {
+      try {
+        const res = await fetch(`/api/logs/tail?type=${state.activeLogType}&lines=120`);
+        if (res.ok) {
+          const data = await res.json();
+          const lines = data.lines || [];
+          el.logBody.innerHTML = lines.map(line => {
+            let cls = '';
+            if (line.includes('ERROR')) cls = 'log-error';
+            else if (line.includes('WARN')) cls = 'log-warn';
+            else if (line.includes('通过') || line.includes('成功') || line.includes('SUCCESS')) cls = 'log-success';
+            else if (line.includes('INFO')) cls = 'log-info';
+            return `<div class="log-line ${cls}">${escapeHtml(line)}</div>`;
+          }).join('');
+
+          if (el.autoScrollCheck.checked) {
+            el.logBody.scrollTop = el.logBody.scrollHeight;
+          }
+        }
+      } catch (err) {
+        console.error('拉取日志失败', err);
+      }
+    }
+
+    function escapeHtml(str) {
+      return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    function expandLogDrawer() {
+      el.logDrawer.classList.remove('collapsed');
+      el.logDrawer.classList.add('expanded');
+      el.logToggleIcon.textContent = '▼ 收起';
+      fetchLogs();
+    }
+
+    function toggleLogDrawer() {
+      if (el.logDrawer.classList.contains('collapsed')) {
+        expandLogDrawer();
+      } else {
+        el.logDrawer.classList.remove('expanded');
+        el.logDrawer.classList.add('collapsed');
+        el.logToggleIcon.textContent = '▲ 展开';
+      }
+    }
+
+    function switchLogTab(targetType) {
+      state.activeLogType = targetType;
+      document.querySelectorAll('.log-tab-btn').forEach(b => {
+        if (b.getAttribute('data-log') === targetType) {
+          b.classList.add('active');
+        } else {
+          b.classList.remove('active');
+        }
+      });
+      fetchLogs();
+    }
+
+    function switchTab(targetTab) {
+      state.currentTab = targetTab;
+      document.querySelectorAll('.tab-btn').forEach(b => {
+        if (b.getAttribute('data-tab') === targetTab) {
+          b.classList.add('active');
+        } else {
+          b.classList.remove('active');
+        }
+      });
+      render();
+    }
+
+    // 事件绑定
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        switchTab(btn.getAttribute('data-tab'));
+      });
+    });
+
+    document.querySelectorAll('.log-tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        switchLogTab(btn.getAttribute('data-log'));
+      });
+    });
+
+    el.searchInput.addEventListener('input', (e) => {
+      state.searchKeyword = e.target.value;
+      renderCaseGrid();
+    });
+
+    el.btnRefresh.addEventListener('click', () => {
+      loadConfig();
+      loadCases();
+      loadResults();
+      fetchLogs();
+      showToast('数据已刷新');
+    });
+
+    el.btnRunAll.addEventListener('click', runAllEnabled);
+    el.btnStop.addEventListener('click', stopTest);
+    el.btnSaveConfig.addEventListener('click', saveGlobalConfigForm);
+    el.btnRunSelected.addEventListener('click', runSelectedCases);
+    el.btnClearResults.addEventListener('click', clearResults);
+
+    el.masterCheck.addEventListener('change', () => {
+      const visibleCheckboxes = document.querySelectorAll('.case-select-check');
+      const isChecked = el.masterCheck.checked;
+      visibleCheckboxes.forEach(cb => {
+        cb.checked = isChecked;
+        const caseKey = cb.getAttribute('data-case');
+        if (isChecked) {
+          state.selectedCaseKeys.add(caseKey);
+        } else {
+          state.selectedCaseKeys.delete(caseKey);
+        }
+      });
+      updateSelectionUI();
+    });
+
+    el.btnSelectAll.addEventListener('click', () => {
+      const visibleCheckboxes = document.querySelectorAll('.case-select-check');
+      visibleCheckboxes.forEach(cb => {
+        cb.checked = true;
+        const caseKey = cb.getAttribute('data-case');
+        state.selectedCaseKeys.add(caseKey);
+      });
+      updateSelectionUI();
+      showToast(`已勾选当前页全部 ${visibleCheckboxes.length} 个用例`);
+    });
+
+    el.btnUnselectAll.addEventListener('click', () => {
+      state.selectedCaseKeys.clear();
+      document.querySelectorAll('.case-select-check').forEach(cb => cb.checked = false);
+      updateSelectionUI();
+      showToast('已取消全部勾选项');
+    });
+
+    // 单个用例勾选框事件委托
+    el.caseGrid.addEventListener('change', (e) => {
+      if (e.target.classList.contains('case-select-check')) {
+        const caseKey = e.target.getAttribute('data-case');
+        if (e.target.checked) {
+          state.selectedCaseKeys.add(caseKey);
+        } else {
+          state.selectedCaseKeys.delete(caseKey);
+        }
+        updateSelectionUI();
+      }
+    });
+
+    el.btnToggleLog.addEventListener('click', toggleLogDrawer);
+    el.logHeader.addEventListener('click', toggleLogDrawer);
+
+    el.btnClearLog.addEventListener('click', async () => {
+      try {
+        await fetch(`/api/logs/clear?type=${state.activeLogType}`, { method: 'POST' });
+        el.logBody.innerHTML = '<div class="log-line">[日志已清空]</div>';
+        showToast('日志已清空');
+      } catch (err) {
+        showToast('清空异常');
+      }
+    });
+
+    el.btnCopyLog.addEventListener('click', () => {
+      const text = el.logBody.innerText;
+      if (!text || text.trim() === '') {
+        showToast('暂无日志可复制');
+        return;
+      }
+      navigator.clipboard.writeText(text).then(() => {
+        showToast('✅ 日志内容已成功复制到剪贴板！');
+      }).catch(err => {
+        showToast('复制异常: ' + err.message);
+      });
+    });
+
+    el.btnDownloadLog.addEventListener('click', () => {
+      window.open(`/api/logs/download?type=${state.activeLogType}`, '_blank');
+    });
+
+    // 启动
+    window.addEventListener('DOMContentLoaded', init);
+  </script>
+</body>
+
+</html>

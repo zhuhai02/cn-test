@@ -2,16 +2,18 @@ package com.tongtech.cntest.config;
 
 import java.util.List;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.context.annotation.Configuration;
+import org.springframework.stereotype.Component;
 
 /**
  * 配置类
  */
 @Data
-@Configuration
+@Component
 @ConfigurationProperties(prefix = "tlqcn")
+@JsonIgnoreProperties(ignoreUnknown = true, value = {"$$beanFactory", "cglib$BOUND", "callbacks"})
 public class TlqcnProperties {
 
     private Client client;
@@ -182,15 +184,25 @@ public class TlqcnProperties {
         private boolean enabled;
         private String url;
         private String topic;
+        private String username = "guest";
+        private String password = "guest";
         private int msgNum;
         private String virtualHost;
         private String routingKeys;
         private String exchangeName;
         private String queueName;
-        private boolean enabledDefaulExchangeTest;
+        private boolean enabledDefaultExchangeTest;
         private boolean enabledDirectExchangeTest;
         private boolean enabledFanoutExchangeTest;
         private boolean enabledTopicExchangeTest;
+
+        public boolean isEnabledDefaulExchangeTest() {
+            return isEnabledDefaultExchangeTest();
+        }
+
+        public void setEnabledDefaulExchangeTest(boolean enabledDefaulExchangeTest) {
+            this.enabledDefaultExchangeTest = enabledDefaulExchangeTest;
+        }
     }
     @Data
     public static class KotTestConfig {

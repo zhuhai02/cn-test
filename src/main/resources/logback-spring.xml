@@ -3,7 +3,7 @@
   <!-- 通用日志格式 -->
   <property name="LOG_PATTERN" value="%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} - %msg%n"/>
 
-  <!-- 控制台输出 -->
+  <!-- 控制台输出：自适应当前终端编码（Windows 默认 GBK/CP936，Linux 默认 UTF-8），避免控制台乱码 -->
   <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
     <encoder>
       <pattern>${LOG_PATTERN}</pattern>
@@ -21,6 +21,7 @@
     </rollingPolicy>
     <encoder>
       <pattern>${LOG_PATTERN}</pattern>
+      <charset>UTF-8</charset>
     </encoder>
   </appender>
 
@@ -34,6 +35,7 @@
     </rollingPolicy>
     <encoder>
       <pattern>${LOG_PATTERN}</pattern>
+      <charset>UTF-8</charset>
     </encoder>
     <!-- 关键：使用 MarkerFilter 过滤特定标记 -->
     <filter class="ch.qos.logback.core.filter.EvaluatorFilter">
@@ -41,7 +43,7 @@
         <marker>FUNCTION_TEST</marker>
       </evaluator>
       <onMatch>ACCEPT</onMatch>
-      <onMismatch>DENY</onMismatch>
+      <onMismatch>NEUTRAL</onMismatch>
     </filter>
   </appender>
 
@@ -55,6 +57,7 @@
     </rollingPolicy>
     <encoder>
       <pattern>${LOG_PATTERN}</pattern>
+      <charset>UTF-8</charset>
     </encoder>
     <!-- 关键：使用 MarkerFilter 过滤特定标记 -->
     <filter class="ch.qos.logback.core.filter.EvaluatorFilter">
@@ -62,7 +65,7 @@
         <marker>PERF_PRODUCER_TEST</marker>
       </evaluator>
       <onMatch>ACCEPT</onMatch>
-      <onMismatch>DENY</onMismatch>
+      <onMismatch>NEUTRAL</onMismatch>
     </filter>
   </appender>
 
@@ -76,6 +79,7 @@
     </rollingPolicy>
     <encoder>
       <pattern>${LOG_PATTERN}</pattern>
+      <charset>UTF-8</charset>
     </encoder>
     <!-- 关键：使用 MarkerFilter 过滤特定标记 -->
     <filter class="ch.qos.logback.core.filter.EvaluatorFilter">
@@ -83,7 +87,7 @@
         <marker>PERF_CONSUMER_TEST</marker>
       </evaluator>
       <onMatch>ACCEPT</onMatch>
-      <onMismatch>DENY</onMismatch>
+      <onMismatch>NEUTRAL</onMismatch>
     </filter>
   </appender>
 
@@ -96,6 +100,7 @@
     </rollingPolicy>
     <encoder>
       <pattern>${LOG_PATTERN}</pattern>
+      <charset>UTF-8</charset>
     </encoder>
     <!-- 关键：使用 MarkerFilter 过滤特定标记 -->
     <filter class="ch.qos.logback.core.filter.EvaluatorFilter">
@@ -103,7 +108,7 @@
         <marker>PROTOCOL_TEST</marker>
       </evaluator>
       <onMatch>ACCEPT</onMatch>
-      <onMismatch>DENY</onMismatch>
+      <onMismatch>NEUTRAL</onMismatch>
     </filter>
   </appender>
 
@@ -116,21 +121,28 @@
   <!-- 单独配置一个 Logger 处理 FUNCTION_TEST 标记 -->
   <logger name="FUNCTION_TEST_LOGGER" level="info" additivity="false">
     <appender-ref ref="FUNCTION_TEST_FILE"/>
+    <appender-ref ref="CONSOLE"/>
+    <appender-ref ref="MAIN_FILE"/>
   </logger>
 
   <!-- 单独配置一个 Logger 处理 PERF_PRODUCER_TEST 标记 -->
   <logger name="PERF_PRODUCER_TEST_LOGGER" level="info" additivity="false">
     <appender-ref ref="PERF_PRODUCER_TEST_FILE"/>
+    <appender-ref ref="CONSOLE"/>
+    <appender-ref ref="MAIN_FILE"/>
   </logger>
 
   <!-- 单独配置一个 Logger 处理 PERF_CONSUMER_TEST 标记 -->
   <logger name="PERF_CONSUMER_TEST_LOGGER" level="info" additivity="false">
     <appender-ref ref="PERF_CONSUMER_TEST_FILE"/>
+    <appender-ref ref="CONSOLE"/>
+    <appender-ref ref="MAIN_FILE"/>
   </logger>
 
   <!-- 单独配置一个 Logger 处理 PROTOCOL_TEST 标记 -->
   <logger name="PROTOCOL_TEST_LOGGER" level="info" additivity="false">
     <appender-ref ref="PROTOCOL_TEST_FILE"/>
     <appender-ref ref="CONSOLE"/>
+    <appender-ref ref="MAIN_FILE"/>
   </logger>
 </configuration>

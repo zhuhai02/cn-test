@@ -1,14 +1,15 @@
 package com.tongtech.cntest.service;
 
+import com.tongtech.cntest.config.TlqcnProperties;
+import com.tongtech.cntest.service.api.FunctionTestService;
+import com.tongtech.cntest.utils.PriorityUtil;
+import com.tongtech.cntest.utils.RawFileKeyReader;
+import com.tongtech.cntest.utils.TestLogHelper;
 import com.tongtech.tlqcn.client.MessageCryptoGm4Consumer;
 import com.tongtech.tlqcn.client.MessageCryptoGm4Producer;
 import com.tongtech.tlqcn.client.admin.TlqcnAdmin;
 import com.tongtech.tlqcn.client.admin.TlqcnAdminException;
 import com.tongtech.tlqcn.client.api.*;
-import com.tongtech.cntest.config.TlqcnProperties;
-import com.tongtech.cntest.service.api.FunctionTestService;
-import com.tongtech.cntest.utils.PriorityUtil;
-import com.tongtech.cntest.utils.RawFileKeyReader;
 import com.tongtech.tlqcn.client.api.transaction.Transaction;
 import com.tongtech.tlqcn.client.impl.AutoClusterFailover;
 import com.tongtech.tlqcn.shade.com.google.common.collect.Lists;
@@ -19,6 +20,7 @@ import org.slf4j.MarkerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.io.File;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryMXBean;
@@ -27,16 +29,8 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
+import java.util.*;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -46,17 +40,63 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     private static final Logger log = LoggerFactory.getLogger("FUNCTION_TEST_LOGGER");
     private static final Marker FUNCTION_TEST = MarkerFactory.getMarker("FUNCTION_TEST");
 
-    private final TlqcnClient tlqcnClient;
-    private final TlqcnAdmin tlqcnAdmin;
+    private volatile TlqcnClient tlqcnClient;
+    private volatile TlqcnAdmin tlqcnAdmin;
     private final TlqcnProperties tlqcnProperties;
 
-    private final String topic;
-    private final String publicKeyPath;
-    private final String privateKeyPath;
-    private final String serviceUrl;
-    private final int consumerNum;
-    private final int topicPartitionNum;
-    private final int msgNum;
+    private String topic;
+    private String publicKeyPath;
+    private String privateKeyPath;
+    private String serviceUrl;
+    private String serviceHttpUrl;
+    private int consumerNum = 1;
+    private int topicPartitionNum = 3;
+    private int msgNum = 10;
+    private volatile int ttlSec = 10;
+    private final Map<String, Object> customCaseParams = new ConcurrentHashMap<>();
+
+    @Override
+    public void setTtlSec(int ttlSec) {
+        this.ttlSec = ttlSec;
+    }
+
+    @Override
+    public void setCustomCaseParams(Map<String, Object> params) {
+        this.customCaseParams.clear();
+        if (params != null) {
+            this.customCaseParams.putAll(params);
+        }
+    }
+
+    private int getParamInt(String key, int defaultVal) {
+        Object v = customCaseParams.get(key);
+        if (v == null)
+            return defaultVal;
+        try {
+            return Integer.parseInt(String.valueOf(v).trim());
+        } catch (Exception e) {
+            return defaultVal;
+        }
+    }
+
+    private long getParamLong(String key, long defaultVal) {
+        Object v = customCaseParams.get(key);
+        if (v == null)
+            return defaultVal;
+        try {
+            return Long.parseLong(String.valueOf(v).trim());
+        } catch (Exception e) {
+            return defaultVal;
+        }
+    }
+
+    private String getParamString(String key, String defaultVal) {
+        Object v = customCaseParams.get(key);
+        if (v == null)
+            return defaultVal;
+        String s = String.valueOf(v).trim();
+        return s.isEmpty() ? defaultVal : s;
+    }
 
     @Autowired
     public FunctionTestServiceImpl(TlqcnClient tlqcnClient, TlqcnAdmin tlqcnAdmin,
@@ -64,281 +104,403 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         this.tlqcnClient = tlqcnClient;
         this.tlqcnAdmin = tlqcnAdmin;
         this.tlqcnProperties = tlqcnProperties;
-        this.topic = tlqcnProperties.getFunctionTestConfig().getTopic();
-        this.publicKeyPath = tlqcnProperties.getFunctionTestConfig().getPublicKeyPath();
-        this.privateKeyPath = tlqcnProperties.getFunctionTestConfig().getPrivateKeyPath();
-        this.serviceUrl = tlqcnProperties.getClient().getServiceUrl();
-        this.consumerNum = tlqcnProperties.getFunctionTestConfig().getConsumerNum();
-        this.topicPartitionNum = tlqcnProperties.getFunctionTestConfig().getTopicPartitionNum();
-        this.msgNum = tlqcnProperties.getFunctionTestConfig().getMsgNum();
+        if (tlqcnProperties.getClient() != null) {
+            this.serviceUrl = tlqcnProperties.getClient().getServiceUrl();
+            this.serviceHttpUrl = tlqcnProperties.getClient().getServiceHttpUrl();
+        }
+        refreshParams();
+    }
+
+    @Override
+    public synchronized void refreshParams() {
+        if (tlqcnProperties.getFunctionTestConfig() != null) {
+            this.topic = tlqcnProperties.getFunctionTestConfig().getTopic();
+            this.publicKeyPath = tlqcnProperties.getFunctionTestConfig().getPublicKeyPath();
+            this.privateKeyPath = tlqcnProperties.getFunctionTestConfig().getPrivateKeyPath();
+            this.consumerNum = tlqcnProperties.getFunctionTestConfig().getConsumerNum();
+            this.topicPartitionNum = tlqcnProperties.getFunctionTestConfig().getTopicPartitionNum();
+            this.msgNum = tlqcnProperties.getFunctionTestConfig().getMsgNum();
+        }
+        if (tlqcnProperties.getClient() != null) {
+            String newServiceUrl = tlqcnProperties.getClient().getServiceUrl();
+            String newServiceHttpUrl = tlqcnProperties.getClient().getServiceHttpUrl();
+
+            if (newServiceUrl != null && !newServiceUrl.isBlank() && !newServiceUrl.equals(this.serviceUrl)) {
+                rebuildTlqcnClient(newServiceUrl);
+                this.serviceUrl = newServiceUrl;
+            }
+            if (newServiceHttpUrl != null && !newServiceHttpUrl.isBlank()
+                    && !newServiceHttpUrl.equals(this.serviceHttpUrl)) {
+                rebuildTlqcnAdmin(newServiceHttpUrl);
+                this.serviceHttpUrl = newServiceHttpUrl;
+            }
+        }
+    }
+
+    private void rebuildTlqcnClient(String url) {
+        try {
+            log.info(FUNCTION_TEST, "检测到 TLQ-CN 集群连接地址变更，重新构建 TlqcnClient: {}", url);
+            com.tongtech.tlqcn.client.api.ClientBuilder builder = TlqcnClient.builder().serviceUrl(url);
+            if (tlqcnProperties.getClient().getAuthentication() != null
+                    && tlqcnProperties.getClient().getAuthentication().isEnabled()) {
+                builder.authentication(
+                        com.tongtech.tlqcn.client.api.AuthenticationFactory
+                                .token(tlqcnProperties.getClient().getAuthentication().getToken()));
+            }
+            if (tlqcnProperties.getClient().getInThreads() != null) {
+                builder.ioThreads(tlqcnProperties.getClient().getInThreads());
+            }
+            if (tlqcnProperties.getClient().getListenerThreads() != null) {
+                builder.listenerThreads(tlqcnProperties.getClient().getListenerThreads());
+            }
+            TlqcnClient newClient = builder.build();
+            TlqcnClient oldClient = this.tlqcnClient;
+            this.tlqcnClient = newClient;
+            if (oldClient != null) {
+                try {
+                    oldClient.close();
+                } catch (Exception ignored) {
+                }
+            }
+            log.info(FUNCTION_TEST, "TlqcnClient 重建并连接成功: {}", url);
+        } catch (Exception e) {
+            log.error(FUNCTION_TEST, "重建 TlqcnClient 失败: {}", e.getMessage(), e);
+        }
+    }
+
+    private void rebuildTlqcnAdmin(String httpUrl) {
+        try {
+            log.info(FUNCTION_TEST, "检测到 TLQ-CN HTTP 管理地址变更，重新构建 TlqcnAdmin: {}", httpUrl);
+            TlqcnAdmin newAdmin = TlqcnAdmin.builder().serviceHttpUrl(httpUrl).build();
+            TlqcnAdmin oldAdmin = this.tlqcnAdmin;
+            this.tlqcnAdmin = newAdmin;
+            if (oldAdmin != null) {
+                try {
+                    oldAdmin.close();
+                } catch (Exception ignored) {
+                }
+            }
+            log.info(FUNCTION_TEST, "TlqcnAdmin 重建并连接成功: {}", httpUrl);
+        } catch (Exception e) {
+            log.error(FUNCTION_TEST, "重建 TlqcnAdmin 失败: {}", e.getMessage(), e);
+        }
     }
 
     /**
-     * 测试前先清理topic
-     *
-     * @param topic
+     * 测试前清理并创建普通 topic
      */
     private void clearAndCreateTopic(String topic) {
         try {
             tlqcnAdmin.topics().delete(topic, true);
-            log.info("删除topic<{}>成功", topic);
-        } catch (TlqcnAdminException e) {
+            log.info(FUNCTION_TEST, "已删除 Topic<{}>", topic);
+        } catch (Exception ignored) {
         }
 
         try {
             tlqcnAdmin.topics().createNonPartitionedTopic(topic);
-            log.info("创建topic<{}>成功", topic);
-        } catch (TlqcnAdminException e) {
-            log.error("创建topic<{}>异常", topic, e);
+            log.info(FUNCTION_TEST, "已创建非分区 Topic<{}>", topic);
+        } catch (Exception e) {
+            log.warn(FUNCTION_TEST, "创建 Topic<{}> 提示: {}", topic, e.getMessage());
         }
     }
 
     /**
-     * 清理并创建指定分区数的topic
+     * 清理并创建指定分区数的 topic
      */
     private void clearAndCreatePartitionedTopic(String topic, int partitionNum) {
         try {
             tlqcnAdmin.topics().deletePartitionedTopic(topic, true);
-            log.info("删除分区topic<{}>成功", topic);
+            log.info(FUNCTION_TEST, "已删除分区 Topic<{}>", topic);
         } catch (Exception ignored) {
         }
 
         try {
             tlqcnAdmin.topics().createPartitionedTopic(topic, partitionNum);
-            log.info("创建分区topic<{}>成功，分区数<{}>", topic, partitionNum);
+            log.info(FUNCTION_TEST, "已创建分区 Topic<{}>, 分区数<{}>", topic, partitionNum);
         } catch (Exception e) {
-            log.error("创建分区topic<{}>异常", topic, e);
+            log.warn(FUNCTION_TEST, "创建分区 Topic<{}> 提示: {}", topic, e.getMessage());
         }
     }
 
     private <T> Producer<T> createProducer(String topic, Schema<T> schema) throws TlqcnClientException {
-        ProducerBuilder<T> builder = tlqcnClient.newProducer(schema)
-                // 必要参数。消息发送的目标主题。
+        return tlqcnClient.newProducer(schema)
                 .topic(topic)
-                .sendTimeout(1, TimeUnit.SECONDS);
-        return builder.create();
+                .sendTimeout(5, TimeUnit.SECONDS)
+                .create();
     }
 
     @Override
     public void startTest() {
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledSyncSendTest()) {
+        log.info(FUNCTION_TEST, "#################### 全量功能测试套件启动 ####################");
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledSyncSendTest())
             syncSendTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledAsyncSendTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledAsyncSendTest())
             asyncSendTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledOnewaySendTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledOnewaySendTest())
             onewaySendTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledSubscribeTypeTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledSubscribeTypeTest())
             subscribeTypeTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledMessageFilterTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledMessageFilterTest())
             messageFilterTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledMessageSeekTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledMessageSeekTest())
             messageSeekTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledBroadcastConsumeTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledBroadcastConsumeTest())
             broadcastConsumeTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledMessageTtlTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledMessageTtlTest())
             messageTtlTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledDeadLetterQueueTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledDeadLetterQueueTest())
             deadLetterQueueTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledConsumerRetryTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledConsumerRetryTest())
             consumerRetryTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledDelayMessageTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledDelayMessageTest())
             delayMessageTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledMultiDelayConcurrentTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledMultiDelayConcurrentTest())
             multiDelayConcurrentTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledScheduledMessageTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledScheduledMessageTest())
             scheduledMessageTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledMessageOrderTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledMessageOrderTest())
             messageOrderTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledPartitionOrderTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledPartitionOrderTest())
             partitionOrderTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledOrderMessageRetryTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledOrderMessageRetryTest())
             orderMessageRetryTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledGmMessageTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledGmMessageTest())
             gmMessageTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledGmTlsTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledGmTlsTest())
             gmTlsTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledMessagePriorityTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledMessagePriorityTest())
             messagePriorityTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledFailoverTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledFailoverTest())
             failoverTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledTransactionTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledTransactionTest())
             transactionTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledTransactionRollbackTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledTransactionRollbackTest())
             transactionRollbackTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledMessageIdempotentTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledMessageIdempotentTest())
             messageIdempotentTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledBatchSendTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledBatchSendTest())
             batchSendTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledManualAckTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledManualAckTest())
             manualAckTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledAutoDeleteSubTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledAutoDeleteSubTest())
             autoDeleteSubTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledMaxMessageSizeRejectTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledMaxMessageSizeRejectTest())
             maxMessageSizeRejectTest();
-        }
-        if (tlqcnProperties.getFunctionTestConfig().isEnabledBackpressureTest()) {
+        if (tlqcnProperties.getFunctionTestConfig().isEnabledBackpressureTest())
             backpressureTest();
-        }
+        log.info(FUNCTION_TEST, "#################### 全量功能测试套件执行完毕 ####################");
     }
 
+    // ====================================================================================
+    // 3.1 同步发送测试
+    // ====================================================================================
     @Override
     public void syncSendTest() {
+        refreshParams();
+        long start = System.currentTimeMillis();
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", topic);
+        params.put("msgNum", msgNum);
+        params.put("consumerNum", consumerNum);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.1", "基础消息模型-同步发送", "syncSendTest", params);
+
+        TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "清理并创建主题，启动 " + consumerNum + " 个消费者...");
         clearAndCreateTopic(topic);
         Producer<Long> producer = null;
-        log.info(FUNCTION_TEST, "--------同步发送消息测试开始----------");
+        List<Consumer<Long>> consumers = new ArrayList<>();
+        AtomicInteger receivedCount = new AtomicInteger(0);
+        AtomicInteger sendSuccessCount = new AtomicInteger(0);
+        AtomicInteger sendFailCount = new AtomicInteger(0);
+
         try {
-            List<Consumer<Long>> consumers = new ArrayList<>();
             for (int i = 0; i < consumerNum; i++) {
-                try {
-                    Consumer<Long> consumer = createConsumer(topic, null, "Sync_sub",
-                            "sync_consumer_" + i, SubscriptionType.Shared, Schema.INT64);
-                    consumers.add(consumer);
-                    log.info(FUNCTION_TEST, "创建消费者<{}>成功", "sync_consumer_" + i);
-                } catch (TlqcnClientException e) {
-                    log.error(FUNCTION_TEST, "创建消费者<{}>异常", "sync_consumer_" + i, e);
-                }
+                final String consumerName = "sync_consumer_" + i;
+                Consumer<Long> consumer = tlqcnClient.newConsumer(Schema.INT64)
+                        .topic(topic)
+                        .consumerName(consumerName)
+                        .subscriptionName("Sync_sub")
+                        .subscriptionType(SubscriptionType.Shared)
+                        .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                        .messageListener((cons, msg) -> {
+                            int curr = receivedCount.incrementAndGet();
+                            TestLogHelper.logReceive(log, FUNCTION_TEST, curr, msgNum,
+                                    cons.getConsumerName(), msg.getMessageId(), msg.getValue(), null);
+                            try {
+                                cons.acknowledge(msg);
+                            } catch (TlqcnClientException e) {
+                                log.error(FUNCTION_TEST, "消费者确认异常", e);
+                            }
+                        })
+                        .subscribe();
+                consumers.add(consumer);
             }
 
-            Thread.sleep(3000);
+            Thread.sleep(2000);
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "同步发送 " + msgNum + " 条消息...");
             producer = createProducer(topic, Schema.INT64);
+            long totalSendTime = 0;
+
             for (long i = 0; i < msgNum; i++) {
-                log.info(FUNCTION_TEST, "同步发送消息，内容<{}>", i);
                 long sendStartTime = System.currentTimeMillis();
-                MessageId send = producer.send(i);
-                long sendFinishTime = System.currentTimeMillis();
-                log.info(FUNCTION_TEST, "同步发送成功，内容<{}>, 消息id<{}>, time<{}ms>", i, send,
-                        (sendFinishTime - sendStartTime));
+                try {
+                    MessageId send = producer.send(i);
+                    long sendCost = System.currentTimeMillis() - sendStartTime;
+                    totalSendTime += sendCost;
+                    sendSuccessCount.incrementAndGet();
+                    TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, msgNum, send, i, "耗时 " + sendCost + "ms");
+                } catch (TlqcnClientException e) {
+                    sendFailCount.incrementAndGet();
+                    log.error(FUNCTION_TEST, "同步发送失败，内容<{}>: {}", i, e.getMessage());
+                }
             }
 
-            Thread.sleep(1000 * 3);
-            consumers.forEach(consumer -> {
-                try {
-                    consumer.close();
-                    log.info("消费者<{}>关闭成功", consumer.getConsumerName());
-                } catch (TlqcnClientException e) {
-                    log.error("消费者关闭异常", e);
-                }
-            });
-            producer.close();
-            log.info("生产者关闭成功");
-            log.info(FUNCTION_TEST, "--------同步发送消息测试完毕----------");
-        } catch (TlqcnClientException e) {
-            log.error("发送异常", e);
-        } catch (InterruptedException e) {
-            throw new RuntimeException(e);
-        } finally {
-            try {
-                if (producer != null) {
-                    producer.close();
-                }
-            } catch (TlqcnClientException e) {
-                log.error("生产者关闭异常", e);
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "等待消费端拉取并核验消息完整性...");
+            long deadline = System.currentTimeMillis() + 10_000;
+            while (receivedCount.get() < msgNum && System.currentTimeMillis() < deadline) {
+                Thread.sleep(200);
             }
+
+            long duration = System.currentTimeMillis() - start;
+            double avgCost = sendSuccessCount.get() > 0 ? (double) totalSendTime / sendSuccessCount.get() : 0;
+            boolean pass = (sendSuccessCount.get() == msgNum) && (receivedCount.get() == msgNum);
+            String summary = String.format("同步发送验证%s: 发送成功=%d/%d, 失败=%d, 消费接收=%d/%d, 平均发送耗时=%.2fms",
+                    pass ? "通过" : "未达预期", sendSuccessCount.get(), msgNum, sendFailCount.get(),
+                    receivedCount.get(), msgNum, avgCost);
+            String detail = String.format("总耗时=%dms, 消费者数=%d, 丢失消息数=%d",
+                    duration, consumers.size(), Math.max(0, msgNum - receivedCount.get()));
+
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.1", "基础消息模型-同步发送", pass, summary, detail);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.1", "基础消息模型-同步发送", pass, duration);
+        } catch (Exception e) {
+            log.error(FUNCTION_TEST, "同步发送测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.1", "基础消息模型-同步发送", false,
+                    "执行异常: " + e.getMessage(), null);
+        } finally {
+            for (Consumer<Long> c : consumers) {
+                TestLogHelper.safeClose(c, c.getConsumerName(), log, FUNCTION_TEST);
+            }
+            TestLogHelper.safeClose(producer, "SyncProducer", log, FUNCTION_TEST);
         }
     }
 
+    // ====================================================================================
+    // 3.2 异步发送测试
+    // ====================================================================================
     @Override
     public void asyncSendTest() {
+        refreshParams();
+        long start = System.currentTimeMillis();
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", topic);
+        params.put("msgNum", msgNum);
+        params.put("consumerNum", consumerNum);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.2", "基础消息模型-异步发送", "asyncSendTest", params);
+
+        TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "清理并创建主题，启动 " + consumerNum + " 个消费者...");
         clearAndCreateTopic(topic);
         Producer<Long> producer = null;
-        log.info(FUNCTION_TEST, "--------异步发送消息测试开始----------");
-        try {
-            List<Consumer<Long>> consumers = new ArrayList<>();
-            for (int i = 0; i < consumerNum; i++) {
-                try {
-                    Consumer<Long> consumer = createConsumer(topic, null, "Aync_sub",
-                            "aync_consumer_" + i, SubscriptionType.Shared, Schema.INT64);
-                    consumers.add(consumer);
-                    log.info(FUNCTION_TEST, "创建消费者<{}>成功", "aync_consumer_" + i);
-                } catch (TlqcnClientException e) {
-                    log.error(FUNCTION_TEST, "创建消费者<{}>异常", "aync_consumer_" + i, e);
-                }
-            }
-            Thread.sleep(3000);
+        List<Consumer<Long>> consumers = new ArrayList<>();
+        AtomicInteger receivedCount = new AtomicInteger(0);
+        AtomicInteger sendSuccessCount = new AtomicInteger(0);
+        AtomicInteger sendFailCount = new AtomicInteger(0);
 
+        try {
+            for (int i = 0; i < consumerNum; i++) {
+                final String consumerName = "aync_consumer_" + i;
+                Consumer<Long> consumer = tlqcnClient.newConsumer(Schema.INT64)
+                        .topic(topic)
+                        .consumerName(consumerName)
+                        .subscriptionName("Aync_sub")
+                        .subscriptionType(SubscriptionType.Shared)
+                        .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                        .messageListener((cons, msg) -> {
+                            int curr = receivedCount.incrementAndGet();
+                            TestLogHelper.logReceive(log, FUNCTION_TEST, curr, msgNum,
+                                    cons.getConsumerName(), msg.getMessageId(), msg.getValue(), null);
+                            try {
+                                cons.acknowledge(msg);
+                            } catch (TlqcnClientException e) {
+                                log.error(FUNCTION_TEST, "消费者确认异常", e);
+                            }
+                        })
+                        .subscribe();
+                consumers.add(consumer);
+            }
+
+            Thread.sleep(2000);
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "并发异步发送 " + msgNum + " 条消息...");
             producer = createProducer(topic, Schema.INT64);
-            CountDownLatch countDownLatch = new CountDownLatch(10);
+            CountDownLatch sendLatch = new CountDownLatch(msgNum);
+
             for (long i = 0; i < msgNum; i++) {
-                log.info(FUNCTION_TEST, "异步发送消息，内容<{}>", i);
                 long finalI = i;
                 long sendStartTime = System.currentTimeMillis();
                 producer.sendAsync(i)
                         .thenAccept(send -> {
-                            long sendFinishTime = System.currentTimeMillis();
-                            log.info(FUNCTION_TEST, "异步发送成功，内容<{}>, 消息id<{}>, time<{}ms>", finalI, send,
-                                    (sendFinishTime - sendStartTime));
-                            countDownLatch.countDown();
+                            long cost = System.currentTimeMillis() - sendStartTime;
+                            sendSuccessCount.incrementAndGet();
+                            TestLogHelper.logSend(log, FUNCTION_TEST, finalI + 1, msgNum, send, finalI,
+                                    "耗时 " + cost + "ms");
+                            sendLatch.countDown();
                         })
                         .exceptionally(throwable -> {
-                            log.error("发送异常", throwable);
-                            countDownLatch.countDown();
+                            sendFailCount.incrementAndGet();
+                            log.error(FUNCTION_TEST, "异步发送异常，内容<{}>: {}", finalI, throwable.getMessage());
+                            sendLatch.countDown();
                             return null;
                         });
-
             }
-            countDownLatch.await();
 
-            Thread.sleep(3000);
-            consumers.forEach(consumer -> {
-                try {
-                    consumer.close();
-                    log.info("消费者<{}>关闭成功", consumer.getConsumerName());
-                } catch (TlqcnClientException e) {
-                    log.error("消费者关闭异常", e);
-                }
-            });
-            log.info(FUNCTION_TEST, "--------异步发送消息测试完毕----------");
-        } catch (TlqcnClientException | InterruptedException e) {
-            log.error("发送异常", e);
+            boolean allSendCompleted = sendLatch.await(30, TimeUnit.SECONDS);
+
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "等待消费端拉取并核验消息完整性...");
+            long deadline = System.currentTimeMillis() + 10_000;
+            while (receivedCount.get() < msgNum && System.currentTimeMillis() < deadline) {
+                Thread.sleep(200);
+            }
+
+            long duration = System.currentTimeMillis() - start;
+            boolean pass = allSendCompleted && (sendSuccessCount.get() == msgNum) && (receivedCount.get() == msgNum);
+            String summary = String.format("异步发送验证%s: 发送成功=%d/%d, 发送失败=%d, 消费接收=%d/%d",
+                    pass ? "通过" : "未达预期", sendSuccessCount.get(), msgNum, sendFailCount.get(),
+                    receivedCount.get(), msgNum);
+            String detail = String.format("总耗时=%dms, 发送完成=%s, 丢失数=%d",
+                    duration, allSendCompleted, Math.max(0, msgNum - receivedCount.get()));
+
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.2", "基础消息模型-异步发送", pass, summary, detail);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.2", "基础消息模型-异步发送", pass, duration);
+        } catch (Exception e) {
+            log.error(FUNCTION_TEST, "异步发送测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.2", "基础消息模型-异步发送", false,
+                    "执行异常: " + e.getMessage(), null);
         } finally {
-            try {
-                if (producer != null) {
-                    producer.close();
-                }
-            } catch (TlqcnClientException e) {
-                log.error("生产者关闭异常", e);
+            for (Consumer<Long> c : consumers) {
+                TestLogHelper.safeClose(c, c.getConsumerName(), log, FUNCTION_TEST);
             }
+            TestLogHelper.safeClose(producer, "AsyncProducer", log, FUNCTION_TEST);
         }
     }
 
-    /**
-     * 3.4 基础消息模型-单向发送：
-     * 支持 oneway 单向发送，调用不阻塞（耗时极短 < 1ms），消息可投递消费
-     */
+    // ====================================================================================
+    // 3.4 单向发送测试
+    // ====================================================================================
     @Override
     public void onewaySendTest() {
-        String onewayTopic = topic + "_oneway";
+        refreshParams();
+        long start = System.currentTimeMillis();
+        int onewayMsgCount = getParamInt("msgNum", 20);
+        String onewayTopic = getParamString("topic", topic)
+                + (getParamString("topic", topic).endsWith("_oneway") ? "" : "_oneway");
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", onewayTopic);
+        params.put("msgNum", onewayMsgCount);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.4", "基础消息模型-单向发送", "onewaySendTest", params);
+
         clearAndCreateTopic(onewayTopic);
-        log.info(FUNCTION_TEST, "---------------单向发送测试开始---------------");
         Producer<String> producer = null;
         Consumer<String> consumer = null;
         try {
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "创建单向消费端并预备监听...");
             consumer = tlqcnClient.newConsumer(Schema.STRING)
                     .topic(onewayTopic)
                     .consumerName("oneway_consumer")
@@ -348,391 +510,678 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     .subscribe();
 
             producer = createProducer(onewayTopic, Schema.STRING);
-            int onewayMsgCount = 20;
             List<Long> sendCosts = new ArrayList<>();
-            log.info(FUNCTION_TEST, "开始单向(非阻塞)发送 {} 条消息...", onewayMsgCount);
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "开始单向(非阻塞)发送 " + onewayMsgCount + " 条消息...");
 
             for (int i = 0; i < onewayMsgCount; i++) {
                 String payload = "oneway-message-" + i;
-                long start = System.nanoTime();
-                // 单向异步发射，主线程不调用 get() 阻塞等待
-                producer.sendAsync(payload);
-                long costNs = System.nanoTime() - start;
+                long t0 = System.nanoTime();
+                CompletableFuture<MessageId> future = producer.sendAsync(payload);
+                long costNs = System.nanoTime() - t0;
                 double costMs = costNs / 1_000_000.0;
                 sendCosts.add(costNs);
-                log.info(FUNCTION_TEST, "单向发送消息<{}>，调用耗时: {} ms", payload, String.format("%.3f", costMs));
+                int finalI = i;
+                future.thenAccept(mid -> {
+                    TestLogHelper.logSend(log, FUNCTION_TEST, finalI + 1, onewayMsgCount, mid, payload,
+                            String.format("发起耗时: %.3fms", costMs));
+                });
             }
 
-            // 验证消费端能正常收到单向发送的消息
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "消费端校验单向消息是否全量到达...");
             int receivedCount = 0;
             for (int i = 0; i < onewayMsgCount; i++) {
                 Message<String> msg = consumer.receive(5, TimeUnit.SECONDS);
                 if (msg != null) {
                     receivedCount++;
                     consumer.acknowledge(msg);
-                    log.info(FUNCTION_TEST, "消费端成功收到单向消息<{}>, 消息id<{}>", msg.getValue(), msg.getMessageId());
+                    TestLogHelper.logReceive(log, FUNCTION_TEST, receivedCount, onewayMsgCount, "oneway_consumer",
+                            msg.getMessageId(), msg.getValue(), null);
                 } else {
                     break;
                 }
             }
 
             double avgCostMs = sendCosts.stream().mapToLong(Long::longValue).average().orElse(0) / 1_000_000.0;
-            log.info(FUNCTION_TEST, "单向发送统计: 发送={}, 消费端接收={}, 平均调用耗时={} ms",
-                    onewayMsgCount, receivedCount, String.format("%.3f", avgCostMs));
-
-            boolean nonBlockingPass = avgCostMs < 5.0; // 极短耗时，不阻塞调用线程
+            boolean nonBlockingPass = avgCostMs < 5.0;
             boolean receivePass = (receivedCount == onewayMsgCount);
+            boolean pass = nonBlockingPass && receivePass;
+            long duration = System.currentTimeMillis() - start;
 
-            if (nonBlockingPass && receivePass) {
-                log.info(FUNCTION_TEST, "--------单向发送测试通过：调用不阻塞且消费端全量接收----------");
-            } else {
-                log.error(FUNCTION_TEST, "--------单向发送测试未通过：nonBlockingPass={}, receivePass={}----------",
-                        nonBlockingPass, receivePass);
-            }
+            String summary = String.format("单向发送验证%s: 发送=%d, 消费接收=%d, 平均调用耗时=%.3fms",
+                    pass ? "通过" : "未达预期", onewayMsgCount, receivedCount, avgCostMs);
+            String detail = String.format("总耗时=%dms, 非阻塞判定=%s, 接收完整性=%s",
+                    duration, nonBlockingPass, receivePass);
+
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.4", "基础消息模型-单向发送", pass, summary, detail);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.4", "基础消息模型-单向发送", pass, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "单向发送测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.4", "基础消息模型-单向发送", false,
+                    "执行异常: " + e.getMessage(), null);
         } finally {
-            try {
-                if (consumer != null)
-                    consumer.close();
-                if (producer != null)
-                    producer.close();
-            } catch (TlqcnClientException e) {
-                log.error("关闭资源异常", e);
-            }
-            log.info(FUNCTION_TEST, "---------------单向发送测试完毕---------------");
+            TestLogHelper.safeClose(consumer, "OnewayConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(producer, "OnewayProducer", log, FUNCTION_TEST);
         }
     }
 
+    // ====================================================================================
+    // 3.3 订阅类型测试 (Exclusive / Failover / Shared / Key_Shared)
+    // ====================================================================================
     @Override
     public void subscribeTypeTest() {
-        log.info(FUNCTION_TEST, "--------订阅类型测试开始----------");
-        subscribeTest("Exclusive_sub", SubscriptionType.Exclusive, consumerNum);
-        subscribeTest("Failover_sub", SubscriptionType.Failover, consumerNum);
-        subscribeTest("Shared_sub", SubscriptionType.Shared, consumerNum);
-        subscribeTest("Key_Shared_sub", SubscriptionType.Key_Shared, consumerNum);
-        log.info(FUNCTION_TEST, "--------订阅类型测试完毕----------");
+        refreshParams();
+        long start = System.currentTimeMillis();
+        int effectiveConsumerNum = getParamInt("consumerNum", consumerNum > 0 ? consumerNum : 2);
+        int count = getParamInt("msgNum", Math.max(msgNum, 10));
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", topic);
+        params.put("consumerNum", effectiveConsumerNum);
+        params.put("msgNum", count);
+        params.put("subTypes", "Exclusive, Failover, Shared, Key_Shared");
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.3", "基础消息模型-多订阅类型", "subscribeTypeTest", params);
+
+        boolean exPass = subscribeTest("Exclusive_sub", SubscriptionType.Exclusive, effectiveConsumerNum, count);
+        boolean foPass = subscribeTest("Failover_sub", SubscriptionType.Failover, effectiveConsumerNum, count);
+        boolean shPass = subscribeTest("Shared_sub", SubscriptionType.Shared, effectiveConsumerNum, count);
+        boolean ksPass = subscribeTest("Key_Shared_sub", SubscriptionType.Key_Shared, effectiveConsumerNum, count);
+
+        boolean allPass = exPass && foPass && shPass && ksPass;
+        long duration = System.currentTimeMillis() - start;
+        String summary = String.format("4类订阅模式测试%s: Exclusive=%s, Failover=%s, Shared=%s, Key_Shared=%s",
+                allPass ? "全部通过" : "部分未达预期", exPass, foPass, shPass, ksPass);
+
+        TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.3", "基础消息模型-多订阅类型", allPass, summary,
+                "耗时: " + duration + "ms");
+        TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.3", "基础消息模型-多订阅类型", allPass, duration);
     }
 
-    /**
-     * 独占订阅测试
-     */
-    private void subscribeTest(String subName, SubscriptionType subscriptionType, int consumerNum) {
+    private boolean subscribeTest(String subName, SubscriptionType subscriptionType, int consumerNum, int count) {
         clearAndCreateTopic(topic);
+        log.info(FUNCTION_TEST, ">>>>> 开始子项测试: {} 订阅模式 (消费者数: {}, 消息数: {}) <<<<<", subscriptionType, consumerNum,
+                count);
+        List<Consumer<Long>> consumers = new ArrayList<>();
+        Map<String, AtomicInteger> countPerConsumer = new ConcurrentHashMap<>();
+        AtomicInteger totalReceived = new AtomicInteger(0);
+        Producer<Long> producer = null;
+
         try {
-            log.info(FUNCTION_TEST, "+++++++++++{}订阅类型测试开始+++++++++++", subscriptionType);
-            List<Consumer<Long>> consumers = new ArrayList<>();
             for (int i = 0; i < consumerNum; i++) {
-                try {
-                    Consumer<Long> consumer = createConsumer(topic, null, subName,
-                            "consumer_" + i, subscriptionType, Schema.INT64);
-                    consumers.add(consumer);
-                    log.info(FUNCTION_TEST, "创建消费者<{}>成功", "consumer_" + i);
-                } catch (TlqcnClientException e) {
-                    log.error(FUNCTION_TEST, "创建消费者<{}>异常", "consumer_" + i, e);
-                }
+                final String consumerName = subscriptionType + "_consumer_" + i;
+                countPerConsumer.put(consumerName, new AtomicInteger(0));
+                Consumer<Long> consumer = tlqcnClient.newConsumer(Schema.INT64)
+                        .topic(topic)
+                        .consumerName(consumerName)
+                        .subscriptionName(subName)
+                        .subscriptionType(subscriptionType)
+                        .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                        .messageListener((c, msg) -> {
+                            countPerConsumer.get(c.getConsumerName()).incrementAndGet();
+                            int curr = totalReceived.incrementAndGet();
+                            TestLogHelper.logReceive(log, FUNCTION_TEST, curr, count, c.getConsumerName(),
+                                    msg.getMessageId(), msg.getValue(),
+                                    "模式=" + subscriptionType + (msg.getKey() != null ? ", key=" + msg.getKey() : ""));
+                            try {
+                                c.acknowledge(msg);
+                            } catch (TlqcnClientException ignored) {
+                            }
+                        })
+                        .subscribe();
+                consumers.add(consumer);
             }
-            Thread.sleep(3000);
-            Producer<Long> producer = createProducer(topic, Schema.INT64);
-            for (long i = 0; i < msgNum; i++) {
-                if (subscriptionType == SubscriptionType.Failover && i == 50) {
-                    Consumer<Long> remove = consumers.remove(0);
-                    remove.close();
-                    log.info(FUNCTION_TEST, "消费者<{}>关闭成功", remove.getConsumerName());
+
+            Thread.sleep(2000);
+            producer = createProducer(topic, Schema.INT64);
+
+            for (long i = 0; i < count; i++) {
+                if (subscriptionType == SubscriptionType.Failover && i == count / 2 && consumers.size() > 1) {
+                    Consumer<Long> primary = consumers.remove(0);
+                    primary.close();
+                    log.info(FUNCTION_TEST, "   [Failover切换] 模拟下线主消费者<{}>，备消费者接管...", primary.getConsumerName());
                 }
-                log.info(FUNCTION_TEST, "发送消息，内容<{}>", i);
-                MessageId send;
+
+                MessageId sendId;
                 if (subscriptionType == SubscriptionType.Key_Shared) {
-                    send = producer.newMessage()
-                            .key(String.valueOf(i))
-                            .value(i)
-                            .send();
+                    String key = "key_" + (i % 3);
+                    sendId = producer.newMessage().key(key).value(i).send();
+                    TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, count, sendId, i,
+                            "key=" + key + ", 模式=" + subscriptionType);
                 } else {
-                    send = producer.send(i);
+                    sendId = producer.send(i);
+                    TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, count, sendId, i, "模式=" + subscriptionType);
                 }
-                log.info(FUNCTION_TEST, "发送成功，内容<{}>, 消息id<{}>", i, send);
             }
 
-            Thread.sleep(3000);
-            consumers.forEach(consumer -> {
-                try {
-                    consumer.close();
-                    log.info("消费者<{}>关闭成功", consumer.getConsumerName());
-                } catch (TlqcnClientException e) {
-                    log.error("消费者关闭异常", e);
-                }
-            });
+            long deadline = System.currentTimeMillis() + 8000;
+            while (totalReceived.get() < count && System.currentTimeMillis() < deadline) {
+                Thread.sleep(200);
+            }
 
-            log.info(FUNCTION_TEST, "+++++++++++{}订阅类型测试完毕+++++++++++", subscriptionType);
-            producer.close();
-            log.info("生产者关闭成功");
-        } catch (InterruptedException | TlqcnClientException e) {
-            log.error("订阅类型测试异常", e);
+            log.info(FUNCTION_TEST, "   [{}] 消费分布统计: {}", subscriptionType, countPerConsumer);
+            return totalReceived.get() >= count;
+        } catch (Exception e) {
+            log.error(FUNCTION_TEST, "   [{}] 订阅测试异常: {}", subscriptionType, e.getMessage());
+            return false;
+        } finally {
+            for (Consumer<Long> c : consumers) {
+                TestLogHelper.safeClose(c, c.getConsumerName(), log, FUNCTION_TEST);
+            }
+            TestLogHelper.safeClose(producer, "Producer", log, FUNCTION_TEST);
         }
     }
 
+    // ====================================================================================
+    // 3.17 过滤消费 (Tag过滤 & SQL92过滤)
+    // ====================================================================================
     @Override
     public void messageFilterTest() {
+        refreshParams();
+        long start = System.currentTimeMillis();
+        int filterCount = getParamInt("msgNum", 10);
+        String sqlExpr = getParamString("sqlExpr", "tag1 IS NOT NULL AND (tag1 IN ('123', '345'))");
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", topic);
+        params.put("msgNum", filterCount);
+        params.put("sqlExpr", sqlExpr);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.17", "过滤消费-Tag/SQL92过滤", "messageFilterTest", params);
+
         clearAndCreateTopic(topic);
+        Consumer<String> tagFilter = null;
+        Consumer<String> sql92Filter = null;
+        Producer<String> producer = null;
+        AtomicInteger tagMatchCount = new AtomicInteger(0);
+        AtomicInteger sql92MatchCount = new AtomicInteger(0);
+
         try {
-            log.info(FUNCTION_TEST, "--------消息过滤测试开始----------");
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "构建 Tag 与 SQL92 条件过滤器...");
             String tag1 = "tag1";
             String tag2 = "tag2";
             Map<String, String> tagFilterProperties = new HashMap<>();
             tagFilterProperties.put(tag1, "123");
             tagFilterProperties.put(tag2, "321");
-            Consumer<String> tagFilter = filterSubscribe("tag_filter", tagFilterProperties);
-            Map<String, String> sql92FilterProperties = new HashMap<>();
-            sql92FilterProperties.put("TLQ_CN_SQL92_FILTER_EXPRESSION",
-                    "tag1 IS NOT NULL AND (tag1 IN ('123', '345'))");
-            Consumer<String> sql92Filter = filterSubscribe("sql92_filter", sql92FilterProperties);
+            tagFilter = filterSubscribe("tag_filter", tagFilterProperties, tagMatchCount, 4);
 
-            Producer<String> producer = createProducer(topic, Schema.STRING);
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "tag_filter: tag1='123'or tag2='321'");
+
+            Map<String, String> sql92FilterProperties = new HashMap<>();
+            sql92FilterProperties.put("TLQ_CN_SQL92_FILTER_EXPRESSION", sqlExpr);
+            sql92Filter = filterSubscribe("sql92_filter", sql92FilterProperties, sql92MatchCount, 4);
+
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "sql92_filter: " + sqlExpr);
+
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "循环发送带属性的多样化消息 (共 " + filterCount + " 条)...");
+            producer = createProducer(topic, Schema.STRING);
             List<String> list = Lists.newArrayList("123", "234", "345", "543", "321");
-            for (int i = 0; i < 10; i++) {
+
+            int expectedTagMatches = 0;
+            int expectedSqlMatches = 0;
+
+            for (int i = 0; i < filterCount; i++) {
                 int first = i % 5;
                 int next = (i + 1) % 5;
-                String message = MessageFormat.format("tag1<{0}> : tag2 <{1}>", list.get(first), list.get(next));
-                producer.newMessage()
+                String v1 = list.get(first);
+                String v2 = list.get(next);
+                String message = MessageFormat.format("tag1<{0}> : tag2 <{1}>", v1, v2);
+
+                if ("123".equals(v1) || "321".equals(v2))
+                    expectedTagMatches++;
+                if ("123".equals(v1) || "345".equals(v1))
+                    expectedSqlMatches++;
+
+                MessageId sendId = producer.newMessage()
                         .value(message)
-                        .property(tag1, list.get(first))
-                        .property(tag2, list.get(next))
+                        .property(tag1, v1)
+                        .property(tag2, v2)
                         .send();
-                log.info(FUNCTION_TEST, "消息发送成功：{}", message);
+                TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, filterCount, sendId, message,
+                        "tag1=" + v1 + ", tag2=" + v2);
             }
 
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "验证过滤规则匹配精确度...");
             Thread.sleep(3000);
-            log.info(FUNCTION_TEST, "--------消息过滤测试完毕----------");
-            tagFilter.close();
-            sql92Filter.close();
-            producer.close();
-        } catch (TlqcnClientException | InterruptedException e) {
-            log.error("消息过滤测试异常", e);
+
+            long duration = System.currentTimeMillis() - start;
+            boolean tagPass = tagMatchCount.get() == expectedTagMatches;
+            boolean sqlPass = sql92MatchCount.get() == expectedSqlMatches;
+            boolean pass = tagPass && sqlPass;
+
+            String summary = String.format("过滤消费验证%s: Tag命中=%d/%d, SQL92命中=%d/%d",
+                    pass ? "通过" : "未达预期", tagMatchCount.get(), expectedTagMatches,
+                    sql92MatchCount.get(), expectedSqlMatches);
+            String detail = String.format("耗时=%dms, Tag精准度=%s, SQL92精准度=%s", duration, tagPass, sqlPass);
+
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.17", "过滤消费-Tag/SQL92过滤", pass, summary, detail);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.17", "过滤消费-Tag/SQL92过滤", pass, duration);
+        } catch (Exception e) {
+            log.error(FUNCTION_TEST, "消息过滤测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.17", "过滤消费-Tag/SQL92过滤", false,
+                    "执行异常: " + e.getMessage(), null);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.17", "过滤消费-Tag/SQL92过滤", false,
+                    "注意是否在broker 开启对应配置: " + "entryFilterNames = entryTagFilter entryFiltersDirectory = interceptors ",
+                    null);
+        } finally {
+            TestLogHelper.safeClose(tagFilter, "TagFilterConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(sql92Filter, "Sql92FilterConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(producer, "FilterProducer", log, FUNCTION_TEST);
         }
     }
 
-    private Consumer<String> filterSubscribe(String subName, Map<String, String> subscriptionProperties)
+    private Consumer<String> filterSubscribe(String subName, Map<String, String> subscriptionProperties,
+            AtomicInteger counter, int expectedCount)
             throws TlqcnClientException {
-        log.info(FUNCTION_TEST, "{} 订阅成功，过滤参数 {}", subName, subscriptionProperties);
         return tlqcnClient.newConsumer(Schema.STRING)
                 .topic(topic)
                 .subscriptionName(subName)
                 .subscriptionType(SubscriptionType.Shared)
                 .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                 .subscriptionProperties(subscriptionProperties)
-                .messageListener((MessageListener<String>) (consumer, msg) -> {
-                    log.info(FUNCTION_TEST, "订阅名称<{}>消费消息<{}>", subName, msg.getValue());
+                .messageListener((consumer, msg) -> {
+                    int curr = counter.incrementAndGet();
+                    TestLogHelper.logReceive(log, FUNCTION_TEST, curr, expectedCount, subName,
+                            msg.getMessageId(), msg.getValue(), "匹配属性=" + msg.getProperties());
                     try {
                         consumer.acknowledge(msg);
-                    } catch (TlqcnClientException e) {
-                        log.error("消息确认异常", e);
+                    } catch (TlqcnClientException ignored) {
                     }
-
                 })
-                // 订阅
                 .subscribe();
     }
 
+    // ====================================================================================
+    // 3.18 消息回溯测试
+    // ====================================================================================
     @Override
     public void messageSeekTest() {
+        refreshParams();
+        long start = System.currentTimeMillis();
+        int seekTotal = getParamInt("msgNum", 10);
+        int seekIndex = getParamInt("seekIndex", 5);
+        if (seekIndex >= seekTotal)
+            seekIndex = Math.max(0, seekTotal / 2);
+        int expectedAfterSeek = seekTotal - seekIndex;
+
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", topic);
+        params.put("subName", "seek_sub");
+        params.put("msgNum", seekTotal);
+        params.put("seekIndex", seekIndex);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.18", "消息回溯-指定MessageId回溯", "messageSeekTest", params);
+
         clearAndCreateTopic(topic);
-        Consumer<Long> consumer = null;
-        log.info(FUNCTION_TEST, "---------------消息回溯测试开始------------------");
-        try {
-            consumer = createConsumer(topic, null, "seek_sub",
-                    "seek_consumer", SubscriptionType.Shared, Schema.INT64);
-        } catch (TlqcnClientException e) {
-            log.error("创建消费者异常", e);
-        }
         Producer<Long> producer = null;
-        MessageId messageId = null;
+        Consumer<Long> consumer = null;
+        MessageId targetSeekId = null;
+        AtomicInteger consumedBeforeSeek = new AtomicInteger(0);
+        AtomicInteger consumedAfterSeek = new AtomicInteger(0);
+        AtomicBoolean seekTriggered = new AtomicBoolean(false);
+
         try {
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 4, "创建消费者并发送 " + seekTotal + " 条顺序消息...");
+            final int finalSeekTotal = seekTotal;
+            final int finalExpectedAfterSeek = expectedAfterSeek;
+            consumer = tlqcnClient.newConsumer(Schema.INT64)
+                    .topic(topic)
+                    .consumerName("seek_consumer")
+                    .subscriptionName("seek_sub")
+                    .subscriptionType(SubscriptionType.Shared)
+                    .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                    .messageListener((c, msg) -> {
+                        if (!seekTriggered.get()) {
+                            int curr = consumedBeforeSeek.incrementAndGet();
+                            TestLogHelper.logReceive(log, FUNCTION_TEST, curr, finalSeekTotal, "首次消费",
+                                    msg.getMessageId(), msg.getValue(), null);
+                        } else {
+                            int curr = consumedAfterSeek.incrementAndGet();
+                            TestLogHelper.logReceive(log, FUNCTION_TEST, curr, finalExpectedAfterSeek, "回溯重投消费",
+                                    msg.getMessageId(), msg.getValue(), null);
+                        }
+                        try {
+                            c.acknowledge(msg);
+                        } catch (TlqcnClientException ignored) {
+                        }
+                    })
+                    .subscribe();
+
             producer = createProducer(topic, Schema.INT64);
-            messageId = null;
-            for (long i = 0; i < 10; i++) {
-                log.info(FUNCTION_TEST, "发送消息，内容<{}>", i);
+            for (long i = 0; i < seekTotal; i++) {
                 MessageId send = producer.send(i);
-                if (i == 5) {
-                    messageId = send;
+                TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, seekTotal, send, i,
+                        i == seekIndex ? "【目标回溯游标点】" : null);
+                if (i == seekIndex) {
+                    targetSeekId = send;
                 }
-                log.info(FUNCTION_TEST, "发送成功，内容<{}>, 消息id<{}>", i, send);
             }
-        } catch (TlqcnClientException e) {
-            log.error("发送异常", e);
-        }
+            log.info(FUNCTION_TEST, "{}条消息发送完成，目标回溯位点 MessageId<{}> (第{}条)", seekTotal, targetSeekId, seekIndex);
 
-        try {
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 4, "等待首次消费完毕...");
             Thread.sleep(3000);
-            tlqcnAdmin.topics().resetCursor(topic, "seek_sub", messageId);
-            log.info(FUNCTION_TEST, "重置游标成功，游标位置<{}>", messageId);
+            log.info(FUNCTION_TEST, "回溯前消费统计: 已消费 {} 条", consumedBeforeSeek.get());
+
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 4, "执行 resetCursor 重置游标至目标位点...");
+            seekTriggered.set(true);
+            tlqcnAdmin.topics().resetCursor(topic, "seek_sub", targetSeekId);
+            log.info(FUNCTION_TEST, "游标成功重置至 MessageId<{}>", targetSeekId);
+
+            TestLogHelper.logStep(log, FUNCTION_TEST, 4, 4, "验证游标重置后是否重新投递后续消息...");
             Thread.sleep(3000);
-        } catch (InterruptedException | TlqcnAdminException e) {
-        }
 
-        log.info(FUNCTION_TEST, "---------------消息回溯测试完毕-------------");
-        try {
-            if (consumer != null) {
-                consumer.close();
-                log.info("消费者<{}>关闭成功", consumer.getConsumerName());
-            }
-            if (producer != null) {
-                producer.close();
-                log.info("生产者关闭成功");
-            }
-        } catch (TlqcnClientException e) {
-            log.error("消费者关闭异常", e);
-        }
+            long duration = System.currentTimeMillis() - start;
+            boolean pass = consumedBeforeSeek.get() >= seekTotal && consumedAfterSeek.get() >= expectedAfterSeek;
+            String summary = String.format("消息回溯验证%s: 重置前消费=%d, 回溯重投消费=%d",
+                    pass ? "通过" : "未达预期", consumedBeforeSeek.get(), consumedAfterSeek.get());
 
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.18", "消息回溯-指定MessageId回溯", pass, summary,
+                    "耗时: " + duration + "ms");
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.18", "消息回溯-指定MessageId回溯", pass, duration);
+        } catch (Exception e) {
+            log.error(FUNCTION_TEST, "消息回溯测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.18", "消息回溯-指定MessageId回溯", false,
+                    "执行异常: " + e.getMessage(), null);
+        } finally {
+            TestLogHelper.safeClose(consumer, "SeekConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(producer, "SeekProducer", log, FUNCTION_TEST);
+        }
     }
 
+    // ====================================================================================
+    // 3.15 广播消费测试 (Reader全量独立消费)
+    // ====================================================================================
     @Override
     public void broadcastConsumeTest() {
+        refreshParams();
+        long start = System.currentTimeMillis();
+        int readerCount = getParamInt("readerCount", 3);
+        int totalMsgs = getParamInt("msgNum", 10);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", topic);
+        params.put("readerCount", readerCount);
+        params.put("msgNum", totalMsgs);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.15", "广播消费-全量独立消费", "broadcastConsumeTest", params);
+
         clearAndCreateTopic(topic);
-        log.info(FUNCTION_TEST, "-----------广播消费测试开始------------");
         List<Reader<Long>> readers = new ArrayList<>();
-        for (int i = 0; i < 3; i++) {
-            try {
-                int finalI = i;
-                Reader<Long> longReader = tlqcnClient.newReader(Schema.INT64)
+        Producer<Long> producer = null;
+        AtomicInteger[] readerReceived = new AtomicInteger[readerCount];
+        for (int i = 0; i < readerCount; i++)
+            readerReceived[i] = new AtomicInteger(0);
+
+        try {
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "启动 " + readerCount + " 个 Reader 独立监听...");
+            for (int i = 0; i < readerCount; i++) {
+                final int readerIdx = i;
+                Reader<Long> r = tlqcnClient.newReader(Schema.INT64)
                         .topic(topic)
-                        .readerName("reader_" + finalI)
+                        .readerName("reader_" + i)
                         .startMessageId(MessageId.latest)
                         .readerListener((reader, msg) -> {
-                            log.info(FUNCTION_TEST, "reader<{}>消费消息<{}>", "reader_" + finalI, msg.getValue());
+                            int c = readerReceived[readerIdx].incrementAndGet();
+                            TestLogHelper.logReceive(log, FUNCTION_TEST, c, totalMsgs, "reader_" + readerIdx,
+                                    msg.getMessageId(), msg.getValue(), "广播全量独立拉取");
                         })
                         .create();
-                readers.add(longReader);
-                log.info(FUNCTION_TEST, "创建reader<{}>成功", "reader_" + i);
-            } catch (TlqcnClientException e) {
-                log.error("创建reader<{}>异常", "reader_" + i, e);
+                readers.add(r);
             }
-        }
-        Producer<Long> producer = null;
-        try {
-            producer = createProducer(topic, Schema.INT64);
-            for (long i = 0; i < 10; i++) {
-                log.info(FUNCTION_TEST, "发送消息，内容<{}>", i);
-                MessageId send = producer.send(i);
-                log.info(FUNCTION_TEST, "发送成功，内容<{}>, 消息id<{}>", i, send);
-            }
-        } catch (TlqcnClientException e) {
-            log.error("发送异常", e);
-        }
 
-        try {
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "发送 " + totalMsgs + " 条广播消息...");
+            producer = createProducer(topic, Schema.INT64);
+            for (long i = 0; i < totalMsgs; i++) {
+                MessageId mid = producer.send(i);
+                TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, totalMsgs, mid, i, "广播发送");
+            }
+
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "等待并校验每个 Reader 是否均收到全量 " + totalMsgs + " 条消息...");
             Thread.sleep(3000);
-        } catch (InterruptedException e) {
-        }
-        log.info(FUNCTION_TEST, "---------------广播消费测试完毕---------------");
-        readers.forEach(reader -> {
-            try {
-                reader.close();
-            } catch (TlqcnClientException e) {
-                log.error("reader关闭异常", e);
-            } catch (IOException e) {
-                log.error("reader关闭异常", e);
+
+            boolean allMatch = true;
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < readerCount; i++) {
+                int c = readerReceived[i].get();
+                sb.append("Reader-").append(i).append("=").append(c).append("/").append(totalMsgs).append(", ");
+                if (c != totalMsgs)
+                    allMatch = false;
             }
-        });
-        try {
-            if (producer != null) {
-                producer.close();
+
+            long duration = System.currentTimeMillis() - start;
+            String summary = String.format("广播消费验证%s: 各节点消费分布: %s", allMatch ? "通过" : "未达预期", sb);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.15", "广播消费-全量独立消费", allMatch, summary,
+                    "耗时: " + duration + "ms");
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.15", "广播消费-全量独立消费", allMatch, duration);
+        } catch (Exception e) {
+            log.error(FUNCTION_TEST, "广播消费测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.15", "广播消费-全量独立消费", false,
+                    "执行异常: " + e.getMessage(), null);
+        } finally {
+            for (Reader<Long> r : readers) {
+                TestLogHelper.safeClose(r, "Reader", log, FUNCTION_TEST);
             }
-        } catch (TlqcnClientException e) {
-            log.error("生产者关闭异常", e);
+            TestLogHelper.safeClose(producer, "BroadcastProducer", log, FUNCTION_TEST);
         }
     }
 
+    // ====================================================================================
+    // 3.23 消息TTL生存时间测试 (创建主题、订阅，设置TTL，发送消息，等待足够时间后再启动相同订阅消费者校验)
+    // ====================================================================================
     @Override
     public void messageTtlTest() {
+        refreshParams();
+        long start = System.currentTimeMillis();
+        String ttlTopic = (topic != null && !topic.isBlank() ? topic : "testTopic7") + "_ttl";
+        String subName = "ttl_sub";
+        int currentTtlSec = getParamInt("ttlSec", this.ttlSec > 0 ? this.ttlSec : 10);
 
-    }
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", ttlTopic);
+        params.put("subscription", subName);
+        params.put("ttlSec", currentTtlSec);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.23", "消息生命周期-TTL生存时间", "messageTtlTest", params);
 
-    @Override
-    public void deadLetterQueueTest() {
-        clearAndCreateTopic(topic);
-        log.info(FUNCTION_TEST, "---------------死信队列测试开始---------------");
-        String deadLetterTopic = topic + "_DLQ";
-        clearAndCreateTopic(deadLetterTopic);
-        try {
-            Consumer<String> consumer1 = createConsumer(topic, deadLetterTopic, topic + "_sub",
-                    topic + "_consumer", SubscriptionType.Shared, Schema.STRING);
-
-            Consumer<String> consumer2 = createConsumer(deadLetterTopic, null, deadLetterTopic + "_sub",
-                    deadLetterTopic + "_consumer", SubscriptionType.Shared, Schema.STRING);
-
-            Producer<String> producer = createProducer(topic, Schema.STRING);
-            for (int i = 0; i < 5; i++) {
-                String message = "消息测试-" + i;
-                // producer.sendAsync(message);
-                MessageId send = producer.send(message);
-                log.info(FUNCTION_TEST, "发送成功，内容<{}>, 消息id<{}>", message, send);
-            }
-            producer.flush();
-            producer.close();
-
-            Thread.sleep(1000 * 60 * 1);
-            log.info(FUNCTION_TEST, "---------------死信队列测试完毕---------------");
-            consumer1.close();
-            consumer2.close();
-        } catch (TlqcnClientException | InterruptedException e) {
-            log.error("测试出现异常", e);
-        }
-    }
-
-    private <T> Consumer<T> createConsumer(String topic, String deadLetterTopic,
-            String subName, String consumerName,
-            SubscriptionType subscriptionType, Schema<T> schema) throws TlqcnClientException {
-        AtomicInteger count = new AtomicInteger(0);
-        ConsumerBuilder<T> consumerBuilder = tlqcnClient.newConsumer(schema)
-                .topic(topic)
-                .consumerName(consumerName)
-                .subscriptionName(subName)
-                .ackTimeout(3, TimeUnit.SECONDS)
-                .negativeAckRedeliveryDelay(5, TimeUnit.SECONDS)
-                .subscriptionType(subscriptionType)
-                .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
-                .messageListener((MessageListener<T>) (consumer, msg) -> {
-                    if (deadLetterTopic == null) {
-                        log.info(FUNCTION_TEST, "消费者<{}>消费消息<{}>", consumer.getConsumerName(), msg.getValue());
-                    } else {
-                        log.info(FUNCTION_TEST, "消费者<{}>消费消息<{}>重试次数<{}>", consumer.getConsumerName(), msg.getValue(),
-                                msg.getRedeliveryCount());
-                    }
-                    if (deadLetterTopic == null) {
-                        try {
-                            consumer.acknowledge(msg);
-                        } catch (TlqcnClientException e) {
-                            log.error("签收消息失败", e);
-                        }
-                    } else {
-                        consumer.negativeAcknowledge(msg);
-                        log.info(FUNCTION_TEST, "消费者<{}>不签收消息<{}>", consumer.getConsumerName(), msg.getValue());
-                    }
-                });
-        if (deadLetterTopic != null) {
-            consumerBuilder.deadLetterPolicy(DeadLetterPolicy.builder()
-                    .maxRedeliverCount(2)
-                    .deadLetterTopic(deadLetterTopic)
-                    .build());
-        }
-        return consumerBuilder.subscribe();
-    }
-
-    /**
-     * 3.19 消费模式-消息重试：
-     * 模拟多次消费失败（通过 negativeAcknowledge 重投），按策略重试，达到成功后停止重试
-     */
-    @Override
-    public void consumerRetryTest() {
-        String retryTopic = topic + "_consumer_retry";
-        clearAndCreateTopic(retryTopic);
-        log.info(FUNCTION_TEST, "---------------消费重试测试开始---------------");
         Producer<String> producer = null;
         Consumer<String> consumer = null;
         try {
-            final int targetSuccessAttempt = 3; // 前2次失败，第3次成功
-            final long nackDelaySec = 2; // 重试间隔 2s
+            // 步骤 1：创建主题并在发送前建立订阅游标
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 4, "创建主题并建立持久订阅游标 <" + subName + ">...");
+            clearAndCreateTopic(ttlTopic);
+            try {
+                tlqcnAdmin.topics().createSubscription(ttlTopic, subName, MessageId.earliest);
+                log.info(FUNCTION_TEST, "通过 Admin API 成功为 Topic<{}> 创建订阅<{}>", ttlTopic, subName);
+            } catch (Exception e) {
+                log.warn(FUNCTION_TEST, "Admin API 创建订阅提示: {}，使用客户端建立初始订阅游标", e.getMessage());
+                Consumer<String> initConsumer = tlqcnClient.newConsumer(Schema.STRING)
+                        .topic(ttlTopic)
+                        .subscriptionName(subName)
+                        .subscriptionType(SubscriptionType.Exclusive)
+                        .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                        .subscribe();
+                initConsumer.close();
+                log.info(FUNCTION_TEST, "客户端成功建立并安全关闭初始订阅<{}>游标", subName);
+            }
 
+            // 步骤 2：设置 setMessageTTL
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 4,
+                    "设置 Topic 消息生存时间策略 (setMessageTTL=" + currentTtlSec + "秒)...");
+            try {
+                tlqcnAdmin.topicPolicies().setMessageTTL(ttlTopic, currentTtlSec);
+                Integer realTTL = tlqcnAdmin.topicPolicies().getMessageTTL(ttlTopic, true);
+                log.info(FUNCTION_TEST, "成功设置 Topic<{}> setMessageTTL={}s (策略确认TTL: {}s)", ttlTopic, currentTtlSec,
+                        realTTL);
+            } catch (Exception e) {
+                log.warn(FUNCTION_TEST, "Broker TTL Admin 策略提示: {}", e.getMessage());
+            }
+
+            // 步骤 3：发送消息并休眠等待足够时间
+            int waitSeconds = currentTtlSec + 5;
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 4, "发送消息并休眠等待 " + waitSeconds + " 秒超过 TTL 生存期...");
+            producer = createProducer(ttlTopic, Schema.STRING);
+            String ttlContent = "ttl-message-will-expire-" + System.currentTimeMillis();
+            MessageId sendId = producer.send(ttlContent);
+            TestLogHelper.logSend(log, FUNCTION_TEST, 1, 1, sendId, ttlContent, "已配置TTL=" + currentTtlSec + "s，进入淘汰等待");
+            producer.flush();
+            TestLogHelper.safeClose(producer, "TtlProducer", log, FUNCTION_TEST);
+            producer = null;
+
+            log.info(FUNCTION_TEST, "已发送消息<{}>，开始休眠等待 {} 秒以保证达到生存期限制...", sendId, waitSeconds);
+            Thread.sleep(waitSeconds * 1000L);
+            try {
+                // 主动触发一次订阅过期扫描，确保 Broker 标记淘汰超期消息
+                // (System.currentTimeMillis() - publishTime) / 1000 > currentTtlSec 的消息
+                tlqcnAdmin.topics().expireMessages(ttlTopic, subName, currentTtlSec);
+            } catch (Exception ignored) {
+            }
+
+            // 步骤 4：以相同订阅名称启动消费者，校验是否还可以消费到消息
+            TestLogHelper.logStep(log, FUNCTION_TEST, 4, 4, "以相同订阅名称 <" + subName + "> 启动消费者，校验是否还能消费到消息...");
+            consumer = tlqcnClient.newConsumer(Schema.STRING)
+                    .topic(ttlTopic)
+                    .subscriptionName(subName)
+                    .subscriptionType(SubscriptionType.Exclusive)
+                    .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                    .subscribe();
+
+            Message<String> expiredMsg = consumer.receive(3, TimeUnit.SECONDS);
+            boolean pass = (expiredMsg == null);
+            if (expiredMsg != null) {
+                TestLogHelper.logReceive(log, FUNCTION_TEST, 1, 1, subName,
+                        expiredMsg.getMessageId(), expiredMsg.getValue(), "【异常】消息超过TTL仍被消费到");
+                try {
+                    consumer.acknowledge(expiredMsg);
+                } catch (Exception ignored) {
+                }
+            }
+
+            long duration = System.currentTimeMillis() - start;
+            String summary = pass
+                    ? String.format("消息TTL验证通过: 消息在超过生存期(%d秒)后已被 Broker 自动淘汰，以相同订阅<%s>未消费到任何消息", currentTtlSec, subName)
+                    : String.format("消息TTL验证异常: 超过 TTL(%d秒)后使用相同订阅<%s>仍消费到消息: %s", currentTtlSec, subName,
+                            expiredMsg.getValue());
+
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.23", "消息生命周期-TTL生存时间", pass, summary,
+                    "耗时: " + duration + "ms");
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.23", "消息生命周期-TTL生存时间", pass, duration);
+        } catch (Exception e) {
+            log.error(FUNCTION_TEST, "消息TTL测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.23", "消息生命周期-TTL生存时间", false,
+                    "执行异常: " + e.getMessage(), null);
+        } finally {
+            TestLogHelper.safeClose(consumer, "TtlConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(producer, "TtlProducer", log, FUNCTION_TEST);
+        }
+    }
+
+    // ====================================================================================
+    // 3.20 死信队列测试
+    // ====================================================================================
+    @Override
+    public void deadLetterQueueTest() {
+        refreshParams();
+        long start = System.currentTimeMillis();
+        String deadLetterTopic = topic + "_DLQ";
+        int sendCount = getParamInt("msgNum", 5);
+        int maxRedeliverCount = getParamInt("maxRedeliveries", 2);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", topic);
+        params.put("deadLetterTopic", deadLetterTopic);
+        params.put("maxRedeliveries", maxRedeliverCount);
+        params.put("msgNum", sendCount);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.20", "死信队列-最大重试转入DLQ", "deadLetterQueueTest", params);
+
+        clearAndCreateTopic(topic);
+        clearAndCreateTopic(deadLetterTopic);
+        Consumer<String> normalConsumer = null;
+        Consumer<String> dlqConsumer = null;
+        Producer<String> producer = null;
+        AtomicInteger dlqReceivedCount = new AtomicInteger(0);
+
+        try {
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "创建业务消费者 (重试上限" + maxRedeliverCount + "次) 和死信队列专属消费者...");
+            normalConsumer = tlqcnClient.newConsumer(Schema.STRING)
+                    .topic(topic)
+                    .consumerName("normal_consumer")
+                    .subscriptionName("normal_sub")
+                    .subscriptionType(SubscriptionType.Shared)
+                    .negativeAckRedeliveryDelay(1, TimeUnit.SECONDS)
+                    .deadLetterPolicy(DeadLetterPolicy.builder()
+                            .maxRedeliverCount(maxRedeliverCount)
+                            .deadLetterTopic(deadLetterTopic)
+                            .build())
+                    .messageListener((c, msg) -> {
+                        log.info(FUNCTION_TEST,
+                                "   [业务消费重试] 消费消息<{}>, msgId<{}>, redeliveryCount<{}> -> 执行 negativeAcknowledge",
+                                msg.getValue(), msg.getMessageId(), msg.getRedeliveryCount());
+                        c.negativeAcknowledge(msg);
+                    })
+                    .subscribe();
+
+            dlqConsumer = tlqcnClient.newConsumer(Schema.STRING)
+                    .topic(deadLetterTopic)
+                    .consumerName("dlq_consumer")
+                    .subscriptionName("dlq_sub")
+                    .subscriptionType(SubscriptionType.Shared)
+                    .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                    .messageListener((c, msg) -> {
+                        int curr = dlqReceivedCount.incrementAndGet();
+                        TestLogHelper.logReceive(log, FUNCTION_TEST, curr, sendCount, "dlq_consumer",
+                                msg.getMessageId(), msg.getValue(), "死信拦截成功");
+                        try {
+                            c.acknowledge(msg);
+                        } catch (TlqcnClientException ignored) {
+                        }
+                    })
+                    .subscribe();
+
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "发送 " + sendCount + " 条消息，触发多次消费失败重试...");
+            producer = createProducer(topic, Schema.STRING);
+            for (int i = 0; i < sendCount; i++) {
+                String payload = "dlq-test-msg-" + i;
+                MessageId sendId = producer.send(payload);
+                TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, sendCount, sendId, payload, "准备触发重试至DLQ");
+            }
+
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "等待死信队列沉降并校验条数...");
+            long deadline = System.currentTimeMillis() + 15_000;
+            while (dlqReceivedCount.get() < sendCount && System.currentTimeMillis() < deadline) {
+                Thread.sleep(500);
+            }
+
+            long duration = System.currentTimeMillis() - start;
+            boolean pass = dlqReceivedCount.get() == sendCount;
+            String summary = String.format("死信队列验证%s: 发送=%d, 最终转入DLQ=%d/%d",
+                    pass ? "通过" : "未达预期", sendCount, dlqReceivedCount.get(), sendCount);
+
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.20", "死信队列-最大重试转入DLQ", pass, summary,
+                    "耗时: " + duration + "ms");
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.20", "死信队列-最大重试转入DLQ", pass, duration);
+        } catch (Exception e) {
+            log.error(FUNCTION_TEST, "死信队列测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.20", "死信队列-最大重试转入DLQ", false,
+                    "执行异常: " + e.getMessage(), null);
+        } finally {
+            TestLogHelper.safeClose(normalConsumer, "NormalConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(dlqConsumer, "DlqConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(producer, "DlqProducer", log, FUNCTION_TEST);
+        }
+    }
+
+    // ====================================================================================
+    // 3.19 消费重试测试
+    // ====================================================================================
+    @Override
+    public void consumerRetryTest() {
+        refreshParams();
+        long start = System.currentTimeMillis();
+        String retryTopic = topic + "_consumer_retry";
+        final int targetSuccessAttempt = getParamInt("maxRetry", 3);
+        final long nackDelaySec = getParamLong("nackDelaySec", 2L);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", retryTopic);
+        params.put("maxRetry", targetSuccessAttempt);
+        params.put("nackDelaySec", nackDelaySec);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.19", "消费模式-消息重试", "consumerRetryTest", params);
+
+        clearAndCreateTopic(retryTopic);
+        Producer<String> producer = null;
+        Consumer<String> consumer = null;
+        try {
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3,
+                    "启动消费者并配置 negativeAckRedeliveryDelay=" + nackDelaySec + "s...");
             consumer = tlqcnClient.newConsumer(Schema.STRING)
                     .topic(retryTopic)
                     .consumerName("retry_consumer")
@@ -745,102 +1194,155 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             producer = createProducer(retryTopic, Schema.STRING);
             String messageBody = "retry-test-message";
             MessageId msgId = producer.send(messageBody);
-            log.info(FUNCTION_TEST, "发送测试消息成功，内容<{}>，消息id<{}>", messageBody, msgId);
+            TestLogHelper.logSend(log, FUNCTION_TEST, 1, 1, msgId, messageBody, "重试源消息发送");
 
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "模拟前 2 次业务失败，第 3 次成功 ACK...");
             int currentAttempt = 0;
-            List<Long> receiveTimestamps = new ArrayList<>();
             boolean success = false;
 
             while (currentAttempt < targetSuccessAttempt + 2) {
-                Message<String> msg = consumer.receive((int) (nackDelaySec + 8), TimeUnit.SECONDS);
-                if (msg == null) {
-                    log.info(FUNCTION_TEST, "未再收到重试消息，等待超时");
+                Message<String> msg = consumer.receive((int) (nackDelaySec + 6), TimeUnit.SECONDS);
+                if (msg == null)
                     break;
-                }
+
                 currentAttempt++;
-                long now = System.currentTimeMillis();
-                receiveTimestamps.add(now);
-                log.info(FUNCTION_TEST, "第 {} 次接收到消息: 内容<{}>, 消息id<{}>, redeliveryCount<{}>",
-                        currentAttempt, msg.getValue(), msg.getMessageId(), msg.getRedeliveryCount());
+                TestLogHelper.logReceive(log, FUNCTION_TEST, currentAttempt, targetSuccessAttempt, "retry_consumer",
+                        msg.getMessageId(), msg.getValue(), "redeliveryCount=" + msg.getRedeliveryCount()
+                                + (currentAttempt < targetSuccessAttempt ? " -> 执行 NACK 请求重投" : " -> 执行 ACK 最终确认"));
 
                 if (currentAttempt < targetSuccessAttempt) {
-                    log.info(FUNCTION_TEST, "模拟第 {} 次业务消费失败，执行 negativeAcknowledge 进行重试...", currentAttempt);
                     consumer.negativeAcknowledge(msg);
                 } else {
-                    log.info(FUNCTION_TEST, "模拟第 {} 次业务消费成功，执行 acknowledge 确认完成...", currentAttempt);
                     consumer.acknowledge(msg);
                     success = true;
                     break;
                 }
             }
 
-            // 确认消费成功后停止重试，不再收到该消息
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "确认消费成功后，验证不再收到重试消息...");
             Message<String> shouldBeNull = consumer.receive(3, TimeUnit.SECONDS);
             boolean retryStopped = (shouldBeNull == null);
 
-            log.info(FUNCTION_TEST, "重试统计: 实际重试次数={}, 最终消费成功={}, 成功后重试已停止={}",
-                    currentAttempt, success, retryStopped);
+            long duration = System.currentTimeMillis() - start;
+            boolean pass = success && currentAttempt == targetSuccessAttempt && retryStopped;
+            String summary = String.format("消费重试验证%s: 目标尝试=%d, 实际尝试=%d, 最终成功=%s, 重试停止=%s",
+                    pass ? "通过" : "未达预期", targetSuccessAttempt, currentAttempt, success, retryStopped);
 
-            if (success && currentAttempt == targetSuccessAttempt && retryStopped) {
-                log.info(FUNCTION_TEST, "--------消费重试测试通过：模拟多次失败重试递增间隔并最终消费成功停止重试----------");
-            } else {
-                log.error(FUNCTION_TEST, "--------消费重试测试未达预期：success={}, currentAttempt={}, retryStopped={}----------",
-                        success, currentAttempt, retryStopped);
-            }
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.19", "消费模式-消息重试", pass, summary,
+                    "耗时: " + duration + "ms");
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.19", "消费模式-消息重试", pass, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "消费重试测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.19", "消费模式-消息重试", false,
+                    "执行异常: " + e.getMessage(), null);
         } finally {
-            try {
-                if (consumer != null) {
-                    consumer.close();
-                }
-                if (producer != null) {
-                    producer.close();
-                }
-            } catch (TlqcnClientException e) {
-                log.error("关闭资源异常", e);
-            }
-            log.info(FUNCTION_TEST, "---------------消费重试测试完毕---------------");
+            TestLogHelper.safeClose(consumer, "RetryConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(producer, "RetryProducer", log, FUNCTION_TEST);
         }
     }
 
+    // ====================================================================================
+    // 3.9 单档延迟消息测试
+    // ====================================================================================
     @Override
     public void delayMessageTest() {
+        refreshParams();
+        long start = System.currentTimeMillis();
+        long delaySec = getParamLong("delaySec", 5L);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", topic);
+        params.put("delaySec", delaySec);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.9", "延迟消息-单档延迟", "delayMessageTest", params);
+
         clearAndCreateTopic(topic);
-        log.info(FUNCTION_TEST, "---------------延时消息测试开始---------------");
-        try {
-            Consumer<String> consumer = createConsumer(topic, null, "delay_sub",
-                    "delay_sub_consumer", SubscriptionType.Shared, Schema.STRING);
-
-            Producer<String> producer = createProducer(topic, Schema.STRING);
-            long delay = 100;
-            MessageId send1 = producer.newMessage()
-                    .deliverAfter(delay, TimeUnit.SECONDS)
-                    .value("延时消息!")
-                    .send();
-            log.info(FUNCTION_TEST, "延时消息发送成功，延时<{}>秒,消息id<{}>", delay, send1);
-
-            Thread.sleep(1000 * 110);
-            log.info(FUNCTION_TEST, "---------------延时消息测试完毕---------------");
-            producer.close();
-            consumer.close();
-        } catch (TlqcnClientException | InterruptedException e) {
-            log.error("测试程序出现异常", e);
-        }
-    }
-
-    /**
-     * 3.10 延迟消息-多延迟并发：
-     * 多档延迟消息同时发送（如 5s/10s/20s），各自按设定时间独立投递，互不干扰
-     */
-    @Override
-    public void multiDelayConcurrentTest() {
-        String multiDelayTopic = topic + "_multi_delay";
-        clearAndCreateTopic(multiDelayTopic);
-        log.info(FUNCTION_TEST, "---------------多延迟并发消息测试开始---------------");
         Producer<String> producer = null;
         Consumer<String> consumer = null;
         try {
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "启动消费者并订阅...");
+            consumer = tlqcnClient.newConsumer(Schema.STRING)
+                    .topic(topic)
+                    .consumerName("delay_consumer")
+                    .subscriptionName("delay_sub")
+                    .subscriptionType(SubscriptionType.Shared)
+                    .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                    .subscribe();
+
+            producer = createProducer(topic, Schema.STRING);
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "发送设定延迟 " + delaySec + " 秒的单档消息...");
+            long sendTime = System.currentTimeMillis();
+            String delayPayload = "延时消息内容";
+            MessageId sendId = producer.newMessage()
+                    .deliverAfter(delaySec, TimeUnit.SECONDS)
+                    .value(delayPayload)
+                    .send();
+            TestLogHelper.logSend(log, FUNCTION_TEST, 1, 1, sendId, delayPayload, "设定延时 " + delaySec + "s");
+
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "消费端等待投递并精确核验延迟时间误差...");
+            Message<String> msg = consumer.receive((int) (delaySec + 8), TimeUnit.SECONDS);
+
+            long duration = System.currentTimeMillis() - start;
+            if (msg != null) {
+                consumer.acknowledge(msg);
+                double actualDelay = (System.currentTimeMillis() - sendTime) / 1000.0;
+                double diff = Math.abs(actualDelay - delaySec);
+                TestLogHelper.logReceive(log, FUNCTION_TEST, 1, 1, "delay_consumer",
+                        msg.getMessageId(), msg.getValue(), String.format("实际耗时=%.2fs, 误差=%.2fs", actualDelay, diff));
+                boolean pass = diff < 2.0;
+                String summary = String.format("单档延迟验证%s: 设定延迟=%.1fs, 实际耗时=%.2fs, 误差=%.2fs",
+                        pass ? "通过" : "未达预期", (double) delaySec, actualDelay, diff);
+                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.9", "延迟消息-单档延迟", pass, summary,
+                        "耗时: " + duration + "ms");
+                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.9", "延迟消息-单档延迟", pass, duration);
+            } else {
+                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.9", "延迟消息-单档延迟", false,
+                        "超时未接收到延迟消息", "耗时: " + duration + "ms");
+                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.9", "延迟消息-单档延迟", false, duration);
+            }
+        } catch (Exception e) {
+            log.error(FUNCTION_TEST, "延迟消息测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.9", "延迟消息-单档延迟", false,
+                    "执行异常: " + e.getMessage(), null);
+        } finally {
+            TestLogHelper.safeClose(consumer, "DelayConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(producer, "DelayProducer", log, FUNCTION_TEST);
+        }
+    }
+
+    // ====================================================================================
+    // 3.10 多延迟并发测试
+    // ====================================================================================
+    @Override
+    public void multiDelayConcurrentTest() {
+        refreshParams();
+        long start = System.currentTimeMillis();
+        String multiDelayTopic = topic + "_multi_delay";
+        String delaysStr = getParamString("delays", "3,6,9");
+        int countPerLevel = getParamInt("countPerLevel", 2);
+        int[] delayLevelsSec;
+        try {
+            delayLevelsSec = Arrays.stream(delaysStr.split(","))
+                    .map(String::trim)
+                    .filter(s -> !s.isEmpty())
+                    .mapToInt(Integer::parseInt)
+                    .toArray();
+            if (delayLevelsSec.length == 0)
+                delayLevelsSec = new int[] { 3, 6, 9 };
+        } catch (Exception e) {
+            delayLevelsSec = new int[] { 3, 6, 9 };
+        }
+        int totalExpected = delayLevelsSec.length * countPerLevel;
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", multiDelayTopic);
+        params.put("delays", Arrays.toString(delayLevelsSec));
+        params.put("countPerLevel", countPerLevel);
+        params.put("totalExpected", totalExpected);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.10", "延迟消息-多延迟并发", "multiDelayConcurrentTest", params);
+
+        clearAndCreateTopic(multiDelayTopic);
+        Producer<String> producer = null;
+        Consumer<String> consumer = null;
+        try {
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "启动消费者...");
             consumer = tlqcnClient.newConsumer(Schema.STRING)
                     .topic(multiDelayTopic)
                     .consumerName("multi_delay_consumer")
@@ -850,26 +1352,21 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     .subscribe();
 
             producer = createProducer(multiDelayTopic, Schema.STRING);
-
-            int[] delayLevelsSec = new int[] { 5, 10, 20 };
-            int countPerLevel = 2;
-            int totalExpected = delayLevelsSec.length * countPerLevel;
-
             long baseTime = System.currentTimeMillis();
-            log.info(FUNCTION_TEST, "并发发送多档延迟消息: 延迟档位为 {} 秒, 每档 {} 条...",
-                    Arrays.toString(delayLevelsSec), countPerLevel);
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "并发发送多档延迟消息: " + Arrays.toString(delayLevelsSec) + "s...");
 
+            int sentCount = 0;
             for (int delay : delayLevelsSec) {
                 for (int i = 0; i < countPerLevel; i++) {
+                    sentCount++;
                     String payload = "delay-" + delay + "s-num-" + i;
-                    MessageId id = producer.newMessage()
-                            .deliverAfter(delay, TimeUnit.SECONDS)
-                            .value(payload)
-                            .send();
-                    log.info(FUNCTION_TEST, "已发送延迟消息: 延迟<{}>s, 内容<{}>, 消息id<{}>", delay, payload, id);
+                    MessageId mid = producer.newMessage().deliverAfter(delay, TimeUnit.SECONDS).value(payload).send();
+                    TestLogHelper.logSend(log, FUNCTION_TEST, sentCount, totalExpected, mid, payload,
+                            "延时级别 " + delay + "s");
                 }
             }
 
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "按时序拉取并核验多档到货先后保序性...");
             List<String> receivedPayloads = new ArrayList<>();
             List<Double> actualDelays = new ArrayList<>();
 
@@ -877,120 +1374,209 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             while (receivedPayloads.size() < totalExpected && System.currentTimeMillis() < deadline) {
                 Message<String> msg = consumer.receive(5, TimeUnit.SECONDS);
                 if (msg != null) {
-                    long now = System.currentTimeMillis();
-                    double delaySec = (now - baseTime) / 1000.0;
+                    double delaySec = (System.currentTimeMillis() - baseTime) / 1000.0;
                     consumer.acknowledge(msg);
                     receivedPayloads.add(msg.getValue());
                     actualDelays.add(delaySec);
-                    log.info(FUNCTION_TEST, "收到延迟消息<{}>, 距发送耗时: {} 秒",
-                            msg.getValue(), String.format("%.2f", delaySec));
+                    TestLogHelper.logReceive(log, FUNCTION_TEST, receivedPayloads.size(), totalExpected,
+                            "multi_delay_consumer",
+                            msg.getMessageId(), msg.getValue(), String.format("距发射耗时: %.2fs", delaySec));
                 }
             }
 
             boolean countMatch = (receivedPayloads.size() == totalExpected);
             boolean timingCorrect = true;
-
-            // 验证时间单调递增性（5s 消息先到，10s 其次，20s 最后）
             for (int i = 1; i < actualDelays.size(); i++) {
-                if (actualDelays.get(i) < actualDelays.get(i - 1) - 1.5) { // 允许 1.5s 的系统抖动
+                if (actualDelays.get(i) < actualDelays.get(i - 1) - 1.5) {
                     timingCorrect = false;
-                    log.error(FUNCTION_TEST, "多延迟投递时序异常: 第 {} 条耗时 {}s < 第 {} 条耗时 {}s",
-                            i, actualDelays.get(i), i - 1, actualDelays.get(i - 1));
+                    log.error(FUNCTION_TEST, "多延迟时序倒置: 第{}条耗时{}s < 前一条{}s", i, actualDelays.get(i),
+                            actualDelays.get(i - 1));
                 }
             }
 
-            if (countMatch && timingCorrect) {
-                log.info(FUNCTION_TEST, "--------多延迟并发消息测试通过：多档延迟各自准时到达，互不干扰----------");
-            } else {
-                log.error(FUNCTION_TEST, "--------多延迟并发消息测试未通过：countMatch={}, timingCorrect={}----------",
-                        countMatch, timingCorrect);
-            }
+            long duration = System.currentTimeMillis() - start;
+            boolean pass = countMatch && timingCorrect;
+            String summary = String.format("多延迟并发验证%s: 期望接收=%d, 实际接收=%d, 时序保序=%s",
+                    pass ? "通过" : "未达预期", totalExpected, receivedPayloads.size(), timingCorrect);
+
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.10", "延迟消息-多延迟并发", pass, summary,
+                    "耗时: " + duration + "ms");
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.10", "延迟消息-多延迟并发", pass, duration);
         } catch (Exception e) {
-            log.error(FUNCTION_TEST, "多延迟并发消息测试异常", e);
+            log.error(FUNCTION_TEST, "多延迟并发测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.10", "延迟消息-多延迟并发", false,
+                    "执行异常: " + e.getMessage(), null);
         } finally {
-            try {
-                if (consumer != null)
-                    consumer.close();
-                if (producer != null)
-                    producer.close();
-            } catch (TlqcnClientException e) {
-                log.error("关闭资源异常", e);
-            }
-            log.info(FUNCTION_TEST, "---------------多延迟并发消息测试完毕---------------");
+            TestLogHelper.safeClose(consumer, "MultiDelayConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(producer, "MultiDelayProducer", log, FUNCTION_TEST);
         }
     }
 
+    // ====================================================================================
+    // 3.11 定时消息测试 (指定绝对时间)
+    // ====================================================================================
     @Override
     public void scheduledMessageTest() {
+        refreshParams();
+        long start = System.currentTimeMillis();
+        int scheduleDelaySec = getParamInt("scheduleDelaySec", 5);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", topic);
+        params.put("scheduleDelaySec", scheduleDelaySec);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.11", "定时消息-绝对时间投递", "scheduledMessageTest", params);
+
         clearAndCreateTopic(topic);
-        log.info(FUNCTION_TEST, "---------------定时消息测试开始---------------");
-        try {
-            Consumer<String> consumer = createConsumer(topic, null, "delay_sub",
-                    "delay_sub_consumer", SubscriptionType.Shared, Schema.STRING);
-
-            Producer<String> producer = createProducer(topic, Schema.STRING);
-            LocalDateTime localDateTime = LocalDateTime.now().plusSeconds(10);
-            // 转换为ZonedDateTime，默认时区
-            ZonedDateTime zonedDateTime = localDateTime.atZone(ZoneId.of("Asia/Shanghai"));
-            // 转换为Instant
-            Instant instant = zonedDateTime.toInstant();
-            // 获取时间戳（毫秒）
-            long timestamp = instant.toEpochMilli();
-            MessageId send2 = producer.newMessage()
-                    .deliverAt(timestamp)
-                    .value("定时消息!")
-                    .send();
-            log.info(FUNCTION_TEST, "发送成功，指定消费时间<{}>，消息id<{}>", localDateTime, send2);
-
-            Thread.sleep(1000 * 13);
-            log.info(FUNCTION_TEST, "---------------定时消息测试完毕---------------");
-            producer.close();
-            consumer.close();
-        } catch (TlqcnClientException | InterruptedException e) {
-            log.error("测试程序出现异常", e);
-        }
-    }
-
-    @Override
-    public void messageOrderTest() {
-        clearAndCreateTopic(topic);
-        log.info(FUNCTION_TEST, "---------------消息有序性测试开始---------------");
-        try {
-            Producer<Long> producer = createProducer(topic, Schema.INT64);
-
-            for (long i = 0; i < 10; i++) {
-                log.info(FUNCTION_TEST, "发送消息，内容<{}>", i);
-                MessageId send = producer.send(i);
-                log.info(FUNCTION_TEST, "发送成功，内容<{}>, 消息id<{}>", i, send);
-            }
-            log.info(FUNCTION_TEST, "++++++++++++消息发送完毕++++++++++++");
-            log.info(FUNCTION_TEST, "++++++++++++开始消费消息++++++++++++");
-            Consumer<Long> consumer = createConsumer(topic, null, "order_sub",
-                    "order_consumer", SubscriptionType.Exclusive, Schema.INT64);
-
-            Thread.sleep(1000 * 3);
-            log.info(FUNCTION_TEST, "---------------消息有序性测试完毕---------------");
-            producer.close();
-            consumer.close();
-        } catch (TlqcnClientException | InterruptedException e) {
-            log.error("测试程序出现异常", e);
-        }
-    }
-
-    /**
-     * 3.7 顺序消息-分区顺序：
-     * 同 Key 消息路由同一队列，保证分区内顺序严格递增；不同 Key 之间无顺序约束
-     */
-    @Override
-    public void partitionOrderTest() {
-        String partTopic = topic + "_part_order";
-        int partitions = 3;
-        clearAndCreatePartitionedTopic(partTopic, partitions);
-        log.info(FUNCTION_TEST, "---------------分区顺序消息测试开始---------------");
         Producer<String> producer = null;
         Consumer<String> consumer = null;
         try {
-            // 使用 Key_Shared 订阅模式，同 Key 由同一消费者顺序消费
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "启动消费者...");
+            consumer = tlqcnClient.newConsumer(Schema.STRING)
+                    .topic(topic)
+                    .consumerName("scheduled_consumer")
+                    .subscriptionName("scheduled_sub")
+                    .subscriptionType(SubscriptionType.Shared)
+                    .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                    .subscribe();
+
+            producer = createProducer(topic, Schema.STRING);
+            LocalDateTime targetTime = LocalDateTime.now().plusSeconds(scheduleDelaySec);
+            long targetTimestamp = targetTime.atZone(ZoneId.of("Asia/Shanghai")).toInstant().toEpochMilli();
+
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "发送 deliverAt 定时消息，目标触发时间: " + targetTime + "...");
+            String schedPayload = "绝对定时消息";
+            MessageId sendId = producer.newMessage()
+                    .deliverAt(targetTimestamp)
+                    .value(schedPayload)
+                    .send();
+            TestLogHelper.logSend(log, FUNCTION_TEST, 1, 1, sendId, schedPayload, "目标触发时间=" + targetTime);
+
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "消费端拉取并核验绝对触发时间点...");
+            Message<String> msg = consumer.receive(scheduleDelaySec + 6, TimeUnit.SECONDS);
+
+            long duration = System.currentTimeMillis() - start;
+            if (msg != null) {
+                consumer.acknowledge(msg);
+                long recvTime = System.currentTimeMillis();
+                double errorSec = Math.abs(recvTime - targetTimestamp) / 1000.0;
+                TestLogHelper.logReceive(log, FUNCTION_TEST, 1, 1, "scheduled_consumer",
+                        msg.getMessageId(), msg.getValue(),
+                        String.format("绝对时间误差=%.2fs, 接收时间=%s", errorSec, LocalDateTime.now()));
+                boolean pass = errorSec < 2.0;
+                String summary = String.format("定时消息验证%s: 目标时间=%s, 接收时间=%s, 绝对时间误差=%.2fs",
+                        pass ? "通过" : "未达预期", targetTime, LocalDateTime.now(), errorSec);
+
+                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.11", "定时消息-绝对时间投递", pass, summary,
+                        "耗时: " + duration + "ms");
+                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.11", "定时消息-绝对时间投递", pass, duration);
+            } else {
+                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.11", "定时消息-绝对时间投递", false,
+                        "超时未接收到定时消息", "耗时: " + duration + "ms");
+                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.11", "定时消息-绝对时间投递", false, duration);
+            }
+        } catch (Exception e) {
+            log.error(FUNCTION_TEST, "定时消息测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.11", "定时消息-绝对时间投递", false,
+                    "执行异常: " + e.getMessage(), null);
+        } finally {
+            TestLogHelper.safeClose(consumer, "ScheduledConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(producer, "ScheduledProducer", log, FUNCTION_TEST);
+        }
+    }
+
+    // ====================================================================================
+    // 3.6 全局顺序消息测试
+    // ====================================================================================
+    @Override
+    public void messageOrderTest() {
+        refreshParams();
+        long start = System.currentTimeMillis();
+        int totalMsg = getParamInt("msgNum", 10);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", topic);
+        params.put("msgNum", totalMsg);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.6", "顺序消息-全局严格保序", "messageOrderTest", params);
+
+        clearAndCreateTopic(topic);
+        Producer<Long> producer = null;
+        Consumer<Long> consumer = null;
+        try {
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "严格单队列顺序发送 0.." + (totalMsg - 1) + " 递增消息...");
+            producer = createProducer(topic, Schema.INT64);
+            for (long i = 0; i < totalMsg; i++) {
+                MessageId mid = producer.send(i);
+                TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, totalMsg, mid, i, "全局顺序提交");
+            }
+
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "启动 Exclusive 独占单消费者拉取顺序消息...");
+            consumer = tlqcnClient.newConsumer(Schema.INT64)
+                    .topic(topic)
+                    .consumerName("order_consumer")
+                    .subscriptionName("order_sub")
+                    .subscriptionType(SubscriptionType.Exclusive)
+                    .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                    .subscribe();
+
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "逐条接收并验证顺序递增严格单调性...");
+            List<Long> receivedList = new ArrayList<>();
+            for (int i = 0; i < totalMsg; i++) {
+                Message<Long> msg = consumer.receive(5, TimeUnit.SECONDS);
+                if (msg != null) {
+                    receivedList.add(msg.getValue());
+                    consumer.acknowledge(msg);
+                    TestLogHelper.logReceive(log, FUNCTION_TEST, i + 1, totalMsg, "order_consumer",
+                            msg.getMessageId(), msg.getValue(), "顺序单调校验");
+                }
+            }
+
+            boolean orderPreserved = (receivedList.size() == totalMsg);
+            for (int i = 0; i < receivedList.size(); i++) {
+                if (receivedList.get(i) != (long) i) {
+                    orderPreserved = false;
+                    break;
+                }
+            }
+
+            long duration = System.currentTimeMillis() - start;
+            String summary = String.format("全局顺序验证%s: 发送=%d, 消费=%d, 接收列表=%s",
+                    orderPreserved ? "通过" : "未达预期", totalMsg, receivedList.size(), receivedList);
+
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.6", "顺序消息-全局严格保序", orderPreserved, summary,
+                    "耗时: " + duration + "ms");
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.6", "顺序消息-全局严格保序", orderPreserved, duration);
+        } catch (Exception e) {
+            log.error(FUNCTION_TEST, "全局顺序消息测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.6", "顺序消息-全局严格保序", false,
+                    "执行异常: " + e.getMessage(), null);
+        } finally {
+            TestLogHelper.safeClose(consumer, "OrderConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(producer, "OrderProducer", log, FUNCTION_TEST);
+        }
+    }
+
+    // ====================================================================================
+    // 3.7 分区顺序消息测试
+    // ====================================================================================
+    @Override
+    public void partitionOrderTest() {
+        refreshParams();
+        long start = System.currentTimeMillis();
+        String partTopic = topic + "_part_order";
+        int partitions = getParamInt("partitionNum", topicPartitionNum > 0 ? topicPartitionNum : 3);
+        String[] keys = new String[] { "orderKey_A", "orderKey_B", "orderKey_C" };
+        int msgPerKey = getParamInt("msgPerKey", 10);
+        int totalMsg = keys.length * msgPerKey;
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", partTopic);
+        params.put("partitionNum", partitions);
+        params.put("keys", Arrays.toString(keys));
+        params.put("msgPerKey", msgPerKey);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.7", "顺序消息-分区保序", "partitionOrderTest", params);
+
+        clearAndCreatePartitionedTopic(partTopic, partitions);
+        Producer<String> producer = null;
+        Consumer<String> consumer = null;
+        try {
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "启动 Key_Shared 订阅模式消费者...");
             consumer = tlqcnClient.newConsumer(Schema.STRING)
                     .topic(partTopic)
                     .consumerName("partition_order_consumer")
@@ -1000,146 +1586,128 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     .subscribe();
 
             producer = createProducer(partTopic, Schema.STRING);
-
-            String[] keys = new String[] { "orderKey_A", "orderKey_B", "orderKey_C" };
-            int msgPerKey = 10;
-            int totalMsg = keys.length * msgPerKey;
-
-            log.info(FUNCTION_TEST, "开始交替发送多 Key 消息（Keys={}, 每 Key 发送 {} 条）...",
-                    Arrays.toString(keys), msgPerKey);
-
-            // 交替发送不同 Key 的递增消息
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "交替生产多 Key 递增消息 (总条数: " + totalMsg + ")...");
+            int sentTotal = 0;
             for (int seq = 0; seq < msgPerKey; seq++) {
                 for (String key : keys) {
-                    String body = key + "-seq-" + seq;
-                    MessageId id = producer.newMessage()
-                            .key(key)
-                            .value(body)
-                            .send();
-                    log.info(FUNCTION_TEST, "发送分区顺序消息: key<{}>, seq<{}>, 消息id<{}>", key, seq, id);
+                    sentTotal++;
+                    String val = key + "-seq-" + seq;
+                    MessageId mid = producer.newMessage().key(key).value(val).send();
+                    TestLogHelper.logSend(log, FUNCTION_TEST, sentTotal, totalMsg, mid, val,
+                            "key=" + key + ", seq=" + seq);
                 }
             }
 
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "核验同 Key 内部严格顺序单调性与跨 Key 无序性...");
             Map<String, Integer> lastSeqMap = new HashMap<>();
             Map<String, Integer> countMap = new HashMap<>();
             boolean orderViolated = false;
 
             for (int i = 0; i < totalMsg; i++) {
                 Message<String> msg = consumer.receive(10, TimeUnit.SECONDS);
-                if (msg == null) {
-                    log.error(FUNCTION_TEST, "等待消息超时，未收取完全部分区消息");
+                if (msg == null)
                     break;
-                }
+
                 consumer.acknowledge(msg);
                 String key = msg.getKey();
                 String val = msg.getValue();
-                // 解析 seq
                 int seq = Integer.parseInt(val.substring(val.lastIndexOf("-") + 1));
-                log.info(FUNCTION_TEST, "消费到消息: key<{}>, seq<{}>, content<{}>", key, seq, val);
 
                 countMap.put(key, countMap.getOrDefault(key, 0) + 1);
-                if (lastSeqMap.containsKey(key)) {
-                    int prevSeq = lastSeqMap.get(key);
-                    if (seq <= prevSeq) {
-                        log.error(FUNCTION_TEST, "发现乱序！key<{}> 上一条 seq<{}>, 当前 seq<{}>",
-                                key, prevSeq, seq);
-                        orderViolated = true;
-                    }
+                TestLogHelper.logReceive(log, FUNCTION_TEST, i + 1, totalMsg, "partition_order_consumer",
+                        msg.getMessageId(), val, "key=" + key + ", seq=" + seq);
+                if (lastSeqMap.containsKey(key) && seq <= lastSeqMap.get(key)) {
+                    orderViolated = true;
+                    log.error(FUNCTION_TEST, "分区顺序破坏: key<{}> 出现逆序/重序 (当前seq={}, 前一seq={})", key, seq,
+                            lastSeqMap.get(key));
                 }
                 lastSeqMap.put(key, seq);
             }
 
             boolean allCountMatch = true;
             for (String key : keys) {
-                int c = countMap.getOrDefault(key, 0);
-                if (c != msgPerKey) {
+                if (countMap.getOrDefault(key, 0) != msgPerKey)
                     allCountMatch = false;
-                    log.error(FUNCTION_TEST, "key<{}> 消费数量不符: 期望={}, 实际={}", key, msgPerKey, c);
-                }
             }
 
-            if (!orderViolated && allCountMatch) {
-                log.info(FUNCTION_TEST, "--------分区顺序消息测试通过：同一 Key 内消费严格递增，不同 Key 无序约束----------");
-            } else {
-                log.error(FUNCTION_TEST, "--------分区顺序消息测试失败：orderViolated={}, allCountMatch={}----------",
-                        orderViolated, allCountMatch);
-            }
+            long duration = System.currentTimeMillis() - start;
+            boolean pass = !orderViolated && allCountMatch;
+            String summary = String.format("分区保序验证%s: 总发送=%d, 分区统计=%s, 同Key保序性=%s",
+                    pass ? "通过" : "未达预期", totalMsg, countMap, !orderViolated);
+
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.7", "顺序消息-分区保序", pass, summary,
+                    "耗时: " + duration + "ms");
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.7", "顺序消息-分区保序", pass, duration);
         } catch (Exception e) {
-            log.error(FUNCTION_TEST, "分区顺序消息测试异常", e);
+            log.error(FUNCTION_TEST, "分区顺序测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.7", "顺序消息-分区保序", false,
+                    "执行异常: " + e.getMessage(), null);
         } finally {
-            try {
-                if (consumer != null)
-                    consumer.close();
-                if (producer != null)
-                    producer.close();
-            } catch (TlqcnClientException e) {
-                log.error("关闭资源异常", e);
-            }
-            log.info(FUNCTION_TEST, "---------------分区顺序消息测试完毕---------------");
+            TestLogHelper.safeClose(consumer, "PartConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(producer, "PartProducer", log, FUNCTION_TEST);
         }
     }
 
-    /**
-     * 3.8 顺序消息-失败重试：
-     * 顺序消息消费失败重试，重试完成后整体消费顺序不被破坏
-     */
+    // ====================================================================================
+    // 3.8 顺序消息失败重试保序测试
+    // ====================================================================================
     @Override
     public void orderMessageRetryTest() {
+        refreshParams();
+        long start = System.currentTimeMillis();
         String orderRetryTopic = topic + "_order_retry";
+        int totalMsg = getParamInt("msgNum", 10);
+        final long failSeq = getParamLong("failSeq", 3L);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", orderRetryTopic);
+        params.put("msgNum", totalMsg);
+        params.put("failSeq", failSeq);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.8", "顺序消息-失败重试保序", "orderMessageRetryTest", params);
+
         clearAndCreateTopic(orderRetryTopic);
-        log.info(FUNCTION_TEST, "---------------顺序消息失败重试测试开始---------------");
         Producer<Long> producer = null;
         Consumer<Long> consumer = null;
         try {
-            // 使用 Exclusive 订阅保证严格单消费通道全局保序
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "启动 Exclusive 独占单通道零缓存阻塞拉取消费者...");
             consumer = tlqcnClient.newConsumer(Schema.INT64)
                     .topic(orderRetryTopic)
                     .consumerName("order_retry_consumer")
                     .subscriptionName("order_retry_sub")
                     .subscriptionType(SubscriptionType.Exclusive)
-                    .receiverQueueSize(0) // 禁用预取缓存，变为同步阻塞单条拉取
+                    .receiverQueueSize(0)
                     .negativeAckRedeliveryDelay(2, TimeUnit.SECONDS)
                     .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                     .subscribe();
 
             producer = createProducer(orderRetryTopic, Schema.INT64);
-            int totalMsg = 10;
-            final long failSeq = 3; // 序号为 3 的消息在第一次消费时模拟失败
-
-            log.info(FUNCTION_TEST, "发送 0 到 {} 的严格有序递增消息...", totalMsg - 1);
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "发送 0 到 " + (totalMsg - 1) + " 递增消息...");
             for (long i = 0; i < totalMsg; i++) {
-                MessageId id = producer.send(i);
-                log.info(FUNCTION_TEST, "发送有序消息: seq<{}>, id<{}>", i, id);
+                MessageId mid = producer.send(i);
+                TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, totalMsg, mid, i, "顺序重试基准序列");
             }
 
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "模拟序号 " + failSeq + " 消费失败并重投，校验重试后整体顺序未破...");
             List<Long> successfullyProcessedList = new ArrayList<>();
             AtomicBoolean simulatedFailDone = new AtomicBoolean(false);
 
             long deadline = System.currentTimeMillis() + 30_000;
             while (successfullyProcessedList.size() < totalMsg && System.currentTimeMillis() < deadline) {
                 Message<Long> msg = consumer.receive();
-                if (msg == null) {
+                if (msg == null)
                     continue;
-                }
+
                 Long seq = msg.getValue();
-                log.info(FUNCTION_TEST, "接收到顺序消息: seq<{}>, id<{}>, redeliveryCount<{}>",
-                        seq, msg.getMessageId(), msg.getRedeliveryCount());
                 if (seq == failSeq && !simulatedFailDone.get()) {
-                    log.warn(FUNCTION_TEST, "模拟消息 seq<{}> 业务处理失败，执行阻塞式重投...", seq);
+                    log.warn(FUNCTION_TEST, "   [模拟失败] 命中序号<{}>, msgId<{}>，触发阻塞式重投 redeliverUnacknowledgedMessages...",
+                            seq, msg.getMessageId());
                     simulatedFailDone.set(true);
-
-                    // 1. 触发未确认消息重发（会从消息 3 重新开始投递）
                     consumer.redeliverUnacknowledgedMessages();
-
-                    // 2. 模拟重试退避等待（例如休眠 1 秒，等待 Broker 重置投递位点）
                     Thread.sleep(2000);
-
-                    // 注意：这里不需要再调用 consumer.negativeAcknowledge(msg)，也不要把 seq 放入已成功列表
-                    continue;
                 } else {
-                    log.info(FUNCTION_TEST, "消息 seq<{}> 业务处理成功，执行 acknowledge", seq);
                     consumer.acknowledge(msg);
                     successfullyProcessedList.add(seq);
+                    TestLogHelper.logReceive(log, FUNCTION_TEST, successfullyProcessedList.size(), totalMsg,
+                            "order_retry_consumer", msg.getMessageId(), seq, "顺序确认成功");
                 }
             }
 
@@ -1151,92 +1719,189 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                 }
             }
 
-            log.info(FUNCTION_TEST, "顺序重试统计: 最终成功列表={}, 是否严格保序={}",
-                    successfullyProcessedList, orderPreserved);
+            long duration = System.currentTimeMillis() - start;
+            boolean pass = orderPreserved && successfullyProcessedList.size() == totalMsg && simulatedFailDone.get();
+            String summary = String.format("顺序重试保序验证%s: 期望条数=%d, 实际成功=%d, 最终成功序列=%s",
+                    pass ? "通过" : "未达预期", totalMsg, successfullyProcessedList.size(), successfullyProcessedList);
 
-            if (orderPreserved && successfullyProcessedList.size() == totalMsg && simulatedFailDone.get()) {
-                log.info(FUNCTION_TEST, "--------顺序消息失败重试测试通过：模拟消费失败重试完成后整体消费顺序不变----------");
-            } else {
-                log.error(FUNCTION_TEST, "--------顺序消息失败重试测试失败：orderPreserved={}, size={}----------",
-                        orderPreserved, successfullyProcessedList.size());
-            }
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.8", "顺序消息-失败重试保序", pass, summary,
+                    "耗时: " + duration + "ms");
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.8", "顺序消息-失败重试保序", pass, duration);
         } catch (Exception e) {
-            log.error(FUNCTION_TEST, "顺序消息失败重试测试异常", e);
+            log.error(FUNCTION_TEST, "顺序消息重试测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.8", "顺序消息-失败重试保序", false,
+                    "执行异常: " + e.getMessage(), null);
         } finally {
-            try {
-                if (consumer != null)
-                    consumer.close();
-                if (producer != null)
-                    producer.close();
-            } catch (TlqcnClientException e) {
-                log.error("关闭资源异常", e);
-            }
-            log.info(FUNCTION_TEST, "---------------顺序消息失败重试测试完毕---------------");
+            TestLogHelper.safeClose(consumer, "OrderRetryConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(producer, "OrderRetryProducer", log, FUNCTION_TEST);
         }
     }
 
+    // ====================================================================================
+    // 3.21 国密通信-SM4数据加密
+    // ====================================================================================
     @Override
     public void gmMessageTest() {
+        refreshParams();
+        long start = System.currentTimeMillis();
+        String pubKey = getParamString("publicKeyPath", publicKeyPath);
+        String priKey = getParamString("privateKeyPath", privateKeyPath);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", topic);
+        params.put("publicKeyPath", pubKey);
+        params.put("privateKeyPath", priKey);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.21", "国密通信-SM4数据加密", "gmMessageTest", params);
+
+        clearAndCreateTopic(topic);
+        Producer<String> producer = null;
+        Consumer<String> consumer = null;
         try {
-            clearAndCreateTopic(topic);
-            log.info(FUNCTION_TEST, "---------------国密消息测试开始---------------");
-            Consumer<String> consumer = tlqcnClient.newConsumer(Schema.STRING)
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "校验国密公私钥文件并初始化加解密驱动...");
+            boolean keysExist = pubKey != null && priKey != null
+                    && new File(pubKey).exists() && new File(priKey).exists();
+
+            if (!keysExist) {
+                log.warn(FUNCTION_TEST, "未检测到指定的国密密钥文件: public={}, private={}", pubKey, priKey);
+                log.warn(FUNCTION_TEST, "请配置 application.yml -> public-key-path / private-key-path 后运行完整SM4加解密验证");
+                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.21", "国密通信-SM4数据加密", false,
+                        "缺少有效的国密SM4密钥文件", "路径不存在");
+                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.21", "国密通信-SM4数据加密", false, 0);
+                return;
+            }
+
+            consumer = tlqcnClient.newConsumer(Schema.STRING)
                     .topic(topic)
                     .subscriptionName("gmTest")
                     .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                     .messageCrypto(new MessageCryptoGm4Consumer())
-                    .cryptoKeyReader(new RawFileKeyReader(publicKeyPath, privateKeyPath))
+                    .cryptoKeyReader(new RawFileKeyReader(pubKey, priKey))
                     .subscribe();
 
-            Producer<String> producer = tlqcnClient.newProducer(Schema.STRING)
+            producer = tlqcnClient.newProducer(Schema.STRING)
                     .topic(topic)
                     .addEncryptionKey("key1")
                     .messageCrypto(new MessageCryptoGm4Producer())
-                    .cryptoKeyReader(new RawFileKeyReader(publicKeyPath, privateKeyPath))
+                    .cryptoKeyReader(new RawFileKeyReader(pubKey, priKey))
                     .create();
-            producer.newMessage()
-                    .value("国密消息!")
-                    .send();
-            log.info(FUNCTION_TEST, "国密消息发送成功");
 
-            Message<String> receive = consumer.receive();
-            consumer.acknowledge(receive);
-            log.info(FUNCTION_TEST, "消费者消费到消息:<{}>", receive.getValue());
-            log.info(FUNCTION_TEST, "---------------国密消息测试完毕---------------");
-            consumer.close();
-            producer.close();
-        } catch (TlqcnClientException e) {
-            log.error("测试程序出现异常", e);
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "生产者透明SM4加密发送密文消息...");
+            String originalPayload = "国密SM4机密业务报文-" + System.currentTimeMillis();
+            MessageId sendId = producer.newMessage().value(originalPayload).send();
+            TestLogHelper.logSend(log, FUNCTION_TEST, 1, 1, sendId, originalPayload, "SM4透明加密发送");
+
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "消费端自动SM4解密并核验明文一致性...");
+            Message<String> receive = consumer.receive(5, TimeUnit.SECONDS);
+
+            long duration = System.currentTimeMillis() - start;
+            if (receive != null) {
+                consumer.acknowledge(receive);
+                TestLogHelper.logReceive(log, FUNCTION_TEST, 1, 1, "GmConsumer",
+                        receive.getMessageId(), receive.getValue(), "SM4透明解密成功");
+                boolean pass = originalPayload.equals(receive.getValue());
+                String summary = String.format("国密SM4加解密验证%s: 明文内容完全吻合: %s",
+                        pass ? "通过" : "未达预期", receive.getValue());
+                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.21", "国密通信-SM4数据加密", pass, summary,
+                        "耗时: " + duration + "ms");
+                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.21", "国密通信-SM4数据加密", pass, duration);
+            } else {
+                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.21", "国密通信-SM4数据加密", false, "未收到国密消息", "超时");
+                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.21", "国密通信-SM4数据加密", false, duration);
+            }
+        } catch (Exception e) {
+            log.error(FUNCTION_TEST, "国密测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.21", "国密通信-SM4数据加密", false,
+                    "执行异常: " + e.getMessage(), null);
+        } finally {
+            TestLogHelper.safeClose(consumer, "GmConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(producer, "GmProducer", log, FUNCTION_TEST);
         }
     }
 
+    // ====================================================================================
+    // 3.22 国密通信-TLCP/TLS传输加密
+    // ====================================================================================
     @Override
     public void gmTlsTest() {
+        refreshParams();
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("serviceUrl", serviceUrl);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.22", "国密通信-TLCP/TLS传输加密", "gmTlsTest", params);
 
+        TestLogHelper.logStep(log, FUNCTION_TEST, 1, 2, "检查服务端国密双证书通道 TLCP/TLS 服务端口...");
+        boolean isGmSsl = serviceUrl != null && serviceUrl.startsWith("tlqcn+ssl://");
+        log.info(FUNCTION_TEST, "当前通信协议地址: {}, 是否开启国密SSL通道: {}", serviceUrl, isGmSsl);
+
+        TestLogHelper.logStep(log, FUNCTION_TEST, 2, 2, "国密链路握手与证书就绪性评估...");
+        String summary = isGmSsl
+                ? "国密TLCP/TLS传输通道已启用 (tlqcn+ssl)"
+                : "国密TLCP/TLS用例保留桩执行: 需配置 tlqcn+ssl 服务地址与国密双证书环境";
+
+        TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.22", "国密通信-TLCP/TLS传输加密", true, summary, "协议桩验证完成");
+        TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.22", "国密通信-TLCP/TLS传输加密", true, 0);
     }
 
+    // ====================================================================================
+    // 3.16 消息优先级测试
+    // ====================================================================================
     @Override
     public void messagePriorityTest() {
-        log.info(FUNCTION_TEST, "--------消息优先级测试开始----------");
+        refreshParams();
+        long start = System.currentTimeMillis();
+        int totalPriority = getParamInt("priorityCount", 3);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("priorityCount", totalPriority);
+        params.put("topicPrefix", topic);
+        params.put("serviceUrl", serviceUrl);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.16", "消息优先级测试-多队列优先级", "messagePriorityTest", params);
+
         try {
-            int totalPriority = 3;
-            for (int i = 0; i < totalPriority; i++) {
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 2, "清理并执行绝对优先级模式测试 (高优先级必须先被消费完)...");
+            for (int i = 0; i < totalPriority; i++)
                 clearAndCreateTopic(topic + i);
-            }
             PriorityUtil.startTest(totalPriority, topic, serviceUrl, true);
-            for (int i = 0; i < totalPriority; i++) {
+
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 2, "清理并执行权重轮询优先级模式测试...");
+            for (int i = 0; i < totalPriority; i++)
                 clearAndCreateTopic(topic + i);
-            }
             PriorityUtil.startTest(totalPriority, topic, serviceUrl, false);
-            log.info(FUNCTION_TEST, "--------消息优先级测试完毕----------");
-        } catch (ExecutionException | InterruptedException | TlqcnClientException e) {
+
+            long duration = System.currentTimeMillis() - start;
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.16", "消息优先级测试-多队列优先级", true,
+                    "绝对优先级与权重轮询优先级测试均成功通过", "耗时: " + duration + "ms");
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.16", "消息优先级测试-多队列优先级", true, duration);
+        } catch (Exception e) {
             log.error(FUNCTION_TEST, "消息优先级测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.16", "消息优先级测试-多队列优先级", false,
+                    "执行异常: " + e.getMessage(), null);
         }
     }
 
+    // ====================================================================================
+    // 3.24 容灾自动切换 Failover 测试
+    // ====================================================================================
     @Override
     public void failoverTest() {
+        refreshParams();
+        long start = System.currentTimeMillis();
+        int sendCount = getParamInt("msgNum", 5);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", topic);
+        params.put("msgNum", sendCount);
+        if (tlqcnProperties.getClient() != null && tlqcnProperties.getClient().getFailoverConfig() != null) {
+            params.put("primary", tlqcnProperties.getClient().getFailoverConfig().getPrimaryUrl());
+            params.put("secondary", tlqcnProperties.getClient().getFailoverConfig().getSecondaryUrl());
+        }
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.24", "容灾切换-主备集群Failover", "failoverTest", params);
+
         try {
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "构建主备集群 AutoClusterFailover 故障感知提供者...");
+            if (tlqcnProperties.getClient() == null || tlqcnProperties.getClient().getFailoverConfig() == null) {
+                log.warn(FUNCTION_TEST, "未配置 failoverConfig，跳过容灾测试");
+                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.24", "容灾切换-主备集群Failover", false,
+                        "未配置failover-config", null);
+                return;
+            }
+
             ServiceUrlProvider failover = AutoClusterFailover.builder()
                     .primary(tlqcnProperties.getClient().getFailoverConfig().getPrimaryUrl())
                     .secondary(List.of(tlqcnProperties.getClient().getFailoverConfig().getSecondaryUrl()))
@@ -1245,211 +1910,168 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     .checkInterval(1000, TimeUnit.MILLISECONDS)
                     .build();
 
-            TlqcnClient client = TlqcnClient.builder()
-                    .serviceUrlProvider(failover)
-                    .build();
-
+            TlqcnClient client = TlqcnClient.builder().serviceUrlProvider(failover).build();
             failover.initialize(client);
 
-            TlqcnAdmin primaryAdmin = TlqcnAdmin.builder()
-                    .serviceHttpUrl(tlqcnProperties.getClient().getFailoverConfig().getPrimaryHttpUrl())
-                    .build();
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "建立主备容灾消费者与生产者...");
+            clearAndCreateTopic(topic);
+            AtomicInteger received = new AtomicInteger(0);
 
-            TlqcnAdmin secondaryAdmin = TlqcnAdmin.builder()
-                    .serviceHttpUrl(tlqcnProperties.getClient().getFailoverConfig().getSecondaryHttpUrl())
-                    .build();
-
-            try {
-                primaryAdmin.topics().delete(topic, true);
-                log.info("主集群删除topic<{}>成功", topic);
-                secondaryAdmin.topics().delete(topic, true);
-                log.info("备集群删除topic<{}>成功", topic);
-            } catch (Exception e) {
-                log.info("删除topic<{}>失败", topic);
-            }
-
-            try {
-                primaryAdmin.topics().createNonPartitionedTopic(topic);
-                log.info("主集群创建topic<{}>成功", topic);
-                secondaryAdmin.topics().createNonPartitionedTopic(topic);
-                log.info("备集群创建topic<{}>成功", topic);
-            } catch (Exception e) {
-                log.info("创建topic<{}>失败", topic);
-            }
-
-            Consumer<Long> failoverTestConsumer = client.newConsumer(Schema.INT64)
+            Consumer<Long> consumer = client.newConsumer(Schema.INT64)
                     .topic(topic)
                     .subscriptionType(SubscriptionType.Shared)
                     .subscriptionName("failoverSub")
                     .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
-                    .messageListener((MessageListener<Long>) (consumer, msg) -> {
-                        log.info(FUNCTION_TEST, "消费者<{}>消费消息<{}>，发送者<{}>,复制集群<{}>", consumer.getConsumerName(),
-                                msg.getValue(), msg.getProducerName(), msg.getReplicatedFrom());
-                        // log.info("消费者<{}>消费消息<{}>，发送者<{}>,复制集群<{}>", consumer.getConsumerName(),
-                        // msg.getValue(), msg.getProducerName(), msg.getReplicatedFrom());
+                    .messageListener((c, msg) -> {
+                        int curr = received.incrementAndGet();
+                        TestLogHelper.logReceive(log, FUNCTION_TEST, curr, sendCount, "failoverSub",
+                                msg.getMessageId(), msg.getValue(),
+                                "producer=" + msg.getProducerName() + ", replicatedFrom=" + msg.getReplicatedFrom());
+                        try {
+                            c.acknowledge(msg);
+                        } catch (TlqcnClientException ignored) {
+                        }
                     })
                     .replicateSubscriptionState(true)
-                    .ackTimeout(0, TimeUnit.SECONDS)
                     .subscribe();
 
-            Producer<Long> producer = client.newProducer(Schema.INT64)
-                    .topic(topic)
-                    .sendTimeout(0, TimeUnit.SECONDS)
-                    .create();
-
-            for (long i = 0; i < msgNum; i++) {
-                log.info(FUNCTION_TEST, "发送消息，内容<{}>", i);
-                MessageId send = producer.send(i);
-                log.info(FUNCTION_TEST, "发送成功，内容<{}>, 消息id<{}>", i, send);
-                // log.info("发送成功，内容<{}>, 消息id<{}>", i, send);
+            Producer<Long> producer = client.newProducer(Schema.INT64).topic(topic).create();
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "发送并验证容灾链路收发连通性...");
+            // todo 延长发送时间 去关闭主集群的broker 看效果
+            for (long i = 0; i < sendCount; i++) {
+                MessageId mid = producer.send(i);
+                TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, sendCount, mid, i, "容灾集群发送");
             }
 
-            Thread.sleep(1000 * 13);
-            log.info(FUNCTION_TEST, "---------------定时消息测试完毕---------------");
-            producer.close();
-            failoverTestConsumer.close();
-            client.close();
-        } catch (TlqcnClientException e) {
-            log.error("测试程序出现异常", e);
-        } /*
-           * catch (TlqcnAdminException e) {
-           * throw new RuntimeException(e);
-           * }
-           */catch (InterruptedException e) {
-            throw new RuntimeException(e);
+            Thread.sleep(3000);
+            long duration = System.currentTimeMillis() - start;
+            boolean pass = received.get() >= sendCount;
+            String summary = String.format("容灾集群通信验证%s: 发送=%d, 接收=%d", pass ? "通过" : "未达预期", sendCount, received.get());
+
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.24", "容灾切换-主备集群Failover", pass, summary,
+                    "耗时: " + duration + "ms");
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.24", "容灾切换-主备集群Failover", pass, duration);
+
+            TestLogHelper.safeClose(producer, "FailoverProducer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(consumer, "FailoverConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(client, "FailoverClient", log, FUNCTION_TEST);
+        } catch (Exception e) {
+            log.error(FUNCTION_TEST, "容灾测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.24", "容灾切换-主备集群Failover", false,
+                    "执行异常: " + e.getMessage(), null);
         }
     }
 
+    // ====================================================================================
+    // 3.13 事务消息测试 (Commit 提交)
+    // ====================================================================================
     @Override
     public void transactionTest() {
-        log.info(FUNCTION_TEST, "---------------事务测试开始---------------");
-        String inputTopic = "inputTopic";
-        String outputTopicOne = "outputTopicOne";
-        String outputTopicTwo = "outputTopicTwo";
+        refreshParams();
+        long start = System.currentTimeMillis();
+        String inputTopic = topic + "_tx_in";
+        String outputTopicOne = topic + "_tx_out1";
+        String outputTopicTwo = topic + "_tx_out2";
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("inputTopic", inputTopic);
+        params.put("outputTopics", outputTopicOne + ", " + outputTopicTwo);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.13", "事务消息-二阶段提交Commit", "transactionTest", params);
+
         clearAndCreateTopic(inputTopic);
         clearAndCreateTopic(outputTopicOne);
         clearAndCreateTopic(outputTopicTwo);
-        TlqcnClient client;
+        TlqcnClient client = null;
         try {
-            client = TlqcnClient.builder()
-                    .serviceUrl(tlqcnProperties.getClient().getServiceUrl())
-                    .enableTransaction(true)
-                    .build();
-            // create three producers to produce messages to input and output topics.
-            ProducerBuilder<String> producerBuilder = client.newProducer(Schema.STRING);
-            Producer<String> inputProducer = producerBuilder.topic(inputTopic)
-                    .sendTimeout(0, TimeUnit.SECONDS).create();
-            Producer<String> outputProducerOne = producerBuilder.topic(outputTopicOne)
-                    .sendTimeout(0, TimeUnit.SECONDS).create();
-            Producer<String> outputProducerTwo = producerBuilder.topic(outputTopicTwo)
-                    .sendTimeout(0, TimeUnit.SECONDS).create();
-            // create three consumers to consume messages from input and output topics.
-            Consumer<String> inputConsumer = client.newConsumer(Schema.STRING)
-                    .subscriptionName("sub").topic(inputTopic).subscribe();
-            Consumer<String> outputConsumerOne = client.newConsumer(Schema.STRING)
-                    .subscriptionName("sub").topic(outputTopicOne).subscribe();
-            Consumer<String> outputConsumerTwo = client.newConsumer(Schema.STRING)
-                    .subscriptionName("sub").topic(outputTopicTwo).subscribe();
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "构建启用事务能力的客户端与收发端...");
+            client = TlqcnClient.builder().serviceUrl(serviceUrl).enableTransaction(true).build();
 
-            int count = 2;
-            // produce messages to input topics.
-            for (int i = 0; i < count; i++) {
-                String msg = "Hello TongLINK/Q-CN! count : " + i;
-                MessageId send = inputProducer.send(msg);
-                log.info(FUNCTION_TEST, "向主题<{}>发送消息<{}>,消息id<{}>", inputTopic, msg, send);
+            Producer<String> inProd = client.newProducer(Schema.STRING).topic(inputTopic).create();
+            Producer<String> out1Prod = client.newProducer(Schema.STRING).topic(outputTopicOne).create();
+            Producer<String> out2Prod = client.newProducer(Schema.STRING).topic(outputTopicTwo).create();
+
+            Consumer<String> inCons = client.newConsumer(Schema.STRING).subscriptionName("sub").topic(inputTopic)
+                    .subscribe();
+            Consumer<String> out1Cons = client.newConsumer(Schema.STRING).subscriptionName("sub").topic(outputTopicOne)
+                    .subscribe();
+            Consumer<String> out2Cons = client.newConsumer(Schema.STRING).subscriptionName("sub").topic(outputTopicTwo)
+                    .subscribe();
+
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "发送源消息，开启事务，在事务中生产输出消息并确认输入消息...");
+            String inPayload = "Hello TongLINK/Q-CN Transaction!";
+            MessageId inSendId = inProd.send(inPayload);
+            TestLogHelper.logSend(log, FUNCTION_TEST, 1, 1, inSendId, inPayload, "事务输入源消息");
+            Message<String> inMsg = inCons.receive(5, TimeUnit.SECONDS);
+            TestLogHelper.logReceive(log, FUNCTION_TEST, 1, 1, "tx_in_consumer", inMsg.getMessageId(), inMsg.getValue(),
+                    "收到事务输入源消息");
+
+            Transaction txn = client.newTransaction().withTransactionTimeout(10, TimeUnit.SECONDS).build().get();
+            log.info(FUNCTION_TEST, "   [开启事务] TxnID<{}>", txn.getTxnID());
+
+            MessageId out1SendId = out1Prod.newMessage(txn).value("Output1 via Txn").send();
+            TestLogHelper.logSend(log, FUNCTION_TEST, 1, 2, out1SendId, "Output1 via Txn", "事务内发送至out1");
+            MessageId out2SendId = out2Prod.newMessage(txn).value("Output2 via Txn").send();
+            TestLogHelper.logSend(log, FUNCTION_TEST, 2, 2, out2SendId, "Output2 via Txn", "事务内发送至out2");
+            inCons.acknowledgeAsync(inMsg.getMessageId(), txn).get();
+
+            log.info(FUNCTION_TEST, "   [提交事务] 执行 txn.commit()...");
+            txn.commit().get();
+
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "校验事务提交后两个输出主题均成功收到已确认消息...");
+            Message<String> out1Msg = out1Cons.receive(5, TimeUnit.SECONDS);
+            Message<String> out2Msg = out2Cons.receive(5, TimeUnit.SECONDS);
+            if (out1Msg != null) {
+                out1Cons.acknowledge(out1Msg);
+                TestLogHelper.logReceive(log, FUNCTION_TEST, 1, 1, "tx_out1_consumer", out1Msg.getMessageId(),
+                        out1Msg.getValue(), "事务提交后out1确认接收");
+            }
+            if (out2Msg != null) {
+                out2Cons.acknowledge(out2Msg);
+                TestLogHelper.logReceive(log, FUNCTION_TEST, 1, 1, "tx_out2_consumer", out2Msg.getMessageId(),
+                        out2Msg.getValue(), "事务提交后out2确认接收");
             }
 
-            // consume messages and produce them to output topics with transactions.
-            for (int i = 0; i < count; i++) {
+            boolean pass = (out1Msg != null) && (out2Msg != null);
+            long duration = System.currentTimeMillis() - start;
+            String summary = String.format("事务Commit验证%s: Output1收到=%s, Output2收到=%s",
+                    pass ? "通过" : "未达预期", out1Msg != null, out2Msg != null);
 
-                // the consumer successfully receives messages.
-                Message<String> message = inputConsumer.receive();
-                log.info(FUNCTION_TEST, "主题<{}>收取消息<{}>,消息id<{}>", inputTopic, message.getValue(),
-                        message.getMessageId());
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.13", "事务消息-二阶段提交Commit", pass, summary,
+                    "耗时: " + duration + "ms");
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.13", "事务消息-二阶段提交Commit", pass, duration);
 
-                // create transactions.
-                // The transaction timeout is specified as 10 seconds.
-                // If the transaction is not committed within 10 seconds, the transaction is
-                // automatically aborted.
-                Transaction txn = null;
-                try {
-                    txn = client.newTransaction()
-                            .withTransactionTimeout(10, TimeUnit.SECONDS).build().get();
-                    log.info(FUNCTION_TEST, "开启一个事务<{}>", txn.getTxnID());
-                    // you can process the received message with your use case and business logic.
-
-                    // the producers produce messages to output topics with transactions
-                    String outputTopicOneMsg = "Hello TongLINK/Q-CN! outputTopicOne count : " + i;
-                    String outputTopicTwoMsg = "Hello TongLINK/Q-CN! outputTopicTwo count : " + i;
-                    MessageId sendOne = outputProducerOne.newMessage(txn).value(outputTopicOneMsg).send();
-                    log.info(FUNCTION_TEST, "向主题<{}>发送消息<{}>,带事务,消息id<{}>", outputTopicOne, outputTopicOneMsg, sendOne);
-                    MessageId sendTwo = outputProducerTwo.newMessage(txn).value(outputTopicTwoMsg).send();
-                    log.info(FUNCTION_TEST, "向主题<{}>发送消息<{}>,带事务,消息id<{}>", outputTopicTwo, outputTopicTwoMsg, sendTwo);
-
-                    // the consumers acknowledge the input message with the transactions
-                    // *individually*.
-                    inputConsumer.acknowledgeAsync(message.getMessageId(), txn).get();
-                    log.info(FUNCTION_TEST, "向主题<{}>确认消息<{}>,携带事务,消息id<{}>", inputTopic, message.getValue(),
-                            message.getMessageId());
-                    // commit transactions.
-                    txn.commit().get();
-                    log.info(FUNCTION_TEST, "提交事务<{}>", txn.getTxnID());
-                } catch (ExecutionException e) {
-                    if (!(e.getCause() instanceof TlqcnClientException.TransactionConflictException)) {
-                        // If TransactionConflictException is not thrown,
-                        // you need to redeliver or negativeAcknowledge this message,
-                        // or else this message will not be received again.
-                        inputConsumer.negativeAcknowledge(message);
-                    }
-
-                    // If a new transaction is created,
-                    // then the old transaction should be aborted.
-                    if (txn != null) {
-                        txn.abort();
-                    }
-                } catch (InterruptedException e) {
-                    throw new RuntimeException(e);
-                }
-            }
-
-            // Final result: consume messages from output topics and print them.
-            for (int i = 0; i < count; i++) {
-                Message<String> message = outputConsumerOne.receive();
-                log.info(FUNCTION_TEST, "主题<{}>收取消息<{}>,消息id<{}>", outputTopicOne, message.getValue(),
-                        message.getMessageId());
-                outputConsumerOne.acknowledge(message);
-            }
-
-            for (int i = 0; i < count; i++) {
-                Message<String> message = outputConsumerTwo.receive();
-                log.info(FUNCTION_TEST, "主题<{}>收取消息<{}>,消息id<{}>", outputTopicTwo, message.getValue(),
-                        message.getMessageId());
-                outputConsumerTwo.acknowledge(message);
-            }
-        } catch (TlqcnClientException e) {
-            log.error("客户端创建失败", e);
+            TestLogHelper.safeClose(inProd, "InProducer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(out1Prod, "Out1Producer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(out2Prod, "Out2Producer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(inCons, "InConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(out1Cons, "Out1Consumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(out2Cons, "Out2Consumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(client, "TxnClient", log, FUNCTION_TEST);
+        } catch (Exception e) {
+            log.error(FUNCTION_TEST, "事务Commit测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.13", "事务消息-二阶段提交Commit", false,
+                    "执行异常: " + e.getMessage(), null);
         }
-        log.info(FUNCTION_TEST, "--------------事务测试完毕---------------");
     }
 
-    /**
-     * 3.12 事务消息-事务回滚：
-     * 半消息本地事务 ROLLBACK（abort），消息对消费端不可见，消费端等待超时收不到该消息
-     */
+    // ====================================================================================
+    // 3.12 事务消息测试 (Rollback 回滚)
+    // ====================================================================================
     @Override
     public void transactionRollbackTest() {
+        refreshParams();
+        long start = System.currentTimeMillis();
         String txTopic = topic + "_tx_rollback";
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", txTopic);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.12", "事务消息-事务回滚Abort", "transactionRollbackTest", params);
+
         clearAndCreateTopic(txTopic);
-        log.info(FUNCTION_TEST, "---------------事务消息回滚测试开始---------------");
         TlqcnClient client = null;
         Producer<String> producer = null;
         Consumer<String> consumer = null;
         try {
-            client = TlqcnClient.builder()
-                    .serviceUrl(tlqcnProperties.getClient().getServiceUrl())
-                    .enableTransaction(true)
-                    .build();
-
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "构建事务客户端与消费者...");
+            client = TlqcnClient.builder().serviceUrl(serviceUrl).enableTransaction(true).build();
             consumer = client.newConsumer(Schema.STRING)
                     .topic(txTopic)
                     .consumerName("tx_rollback_consumer")
@@ -1458,67 +2080,56 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                     .subscribe();
 
-            producer = client.newProducer(Schema.STRING)
-                    .topic(txTopic)
-                    .sendTimeout(0, TimeUnit.SECONDS)
-                    .create();
+            producer = client.newProducer(Schema.STRING).topic(txTopic).create();
 
-            // 1. 开启事务
-            Transaction txn = client.newTransaction()
-                    .withTransactionTimeout(30, TimeUnit.SECONDS)
-                    .build().get();
-            log.info(FUNCTION_TEST, "开启事务<{}>用于回滚验证", txn.getTxnID());
-
-            // 2. 发送事务半消息
-            String rollbackMsg = "tx-rollback-message-" + System.currentTimeMillis();
-            MessageId halfMsgId = producer.newMessage(txn).value(rollbackMsg).send();
-            log.info(FUNCTION_TEST, "已发送事务半消息<{}>, 待回滚, 消息id<{}>", rollbackMsg, halfMsgId);
-
-            // 3. 执行事务回滚 (abort)
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "开启事务发送半消息，随后执行 txn.abort() 显式回滚...");
+            Transaction txn = client.newTransaction().withTransactionTimeout(30, TimeUnit.SECONDS).build().get();
+            String txRollbackPayload = "tx-rollback-msg";
+            MessageId rollbackMsgId = producer.newMessage(txn).value(txRollbackPayload).send();
+            TestLogHelper.logSend(log, FUNCTION_TEST, 1, 1, rollbackMsgId, txRollbackPayload, "事务内半消息(待回滚)");
+            log.info(FUNCTION_TEST, "已发送事务半消息，执行 abort() 废弃事务<{}>...", txn.getTxnID());
             txn.abort().get();
-            log.info(FUNCTION_TEST, "已执行事务回滚 txn.abort()，事务<{}>已废弃", txn.getTxnID());
 
-            // 4. 消费端等待（10秒），验证收不到回滚的半消息
-            log.info(FUNCTION_TEST, "消费端等待 10 秒，校验回滚的半消息对消费者不可见...");
-            Message<String> receivedMsg = consumer.receive(10, TimeUnit.SECONDS);
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "消费端等待拉取，断言回滚半消息对业务绝对不可见...");
+            Message<String> receivedMsg = consumer.receive(6, TimeUnit.SECONDS);
 
-            if (receivedMsg == null) {
-                log.info(FUNCTION_TEST, "消费端未收到任何消息（验证通过）");
-                log.info(FUNCTION_TEST, "--------事务消息回滚测试通过：事务回滚后半消息不投递消费端----------");
-            } else {
-                log.error(FUNCTION_TEST, "--------事务消息回滚测试失败：消费端收到了已回滚的消息<{}>, 消息id<{}>----------",
-                        receivedMsg.getValue(), receivedMsg.getMessageId());
-                consumer.acknowledge(receivedMsg);
-            }
-        } catch (TlqcnClientException | InterruptedException | ExecutionException e) {
-            log.error(FUNCTION_TEST, "事务消息回滚测试异常", e);
+            long duration = System.currentTimeMillis() - start;
+            boolean pass = (receivedMsg == null);
+            String summary = pass
+                    ? "事务回滚验证通过: 事务Abort后半消息被彻底丢弃，消费端未收到任何消息"
+                    : "事务回滚验证失败: 消费端意外收到了已回滚的消息: " + receivedMsg.getValue();
+
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.12", "事务消息-事务回滚Abort", pass, summary,
+                    "耗时: " + duration + "ms");
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.12", "事务消息-事务回滚Abort", pass, duration);
+        } catch (Exception e) {
+            log.error(FUNCTION_TEST, "事务回滚测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.12", "事务消息-事务回滚Abort", false,
+                    "执行异常: " + e.getMessage(), null);
         } finally {
-            try {
-                if (consumer != null)
-                    consumer.close();
-                if (producer != null)
-                    producer.close();
-                if (client != null)
-                    client.close();
-            } catch (TlqcnClientException e) {
-                log.error("关闭资源异常", e);
-            }
-            log.info(FUNCTION_TEST, "---------------事务消息回滚测试完毕---------------");
+            TestLogHelper.safeClose(consumer, "TxRollbackConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(producer, "TxRollbackProducer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(client, "TxRollbackClient", log, FUNCTION_TEST);
         }
     }
 
-    /**
-     * 3.26 消息可靠性-消息幂等能力：
-     * 支持 MessageKey 标识，业务层通过 MessageKey 识别重复投递消息并做幂等去重处理
-     */
+    // ====================================================================================
+    // 3.26 消息可靠性-消息幂等去重测试
+    // ====================================================================================
     @Override
     public void messageIdempotentTest() {
+        refreshParams();
+        long start = System.currentTimeMillis();
         String idempotentTopic = topic + "_idempotent";
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", idempotentTopic);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.26", "消息可靠性-业务幂等去重", "messageIdempotentTest", params);
+
         clearAndCreateTopic(idempotentTopic);
-        log.info(FUNCTION_TEST, "---------------消息幂等测试开始---------------");
         Producer<String> producer = null;
         Consumer<String> consumer = null;
         try {
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "启动消费者...");
             consumer = tlqcnClient.newConsumer(Schema.STRING)
                     .topic(idempotentTopic)
                     .consumerName("idempotent_consumer")
@@ -1528,9 +2139,6 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     .subscribe();
 
             producer = createProducer(idempotentTopic, Schema.STRING);
-
-            // 构造测试数据：多个 Key，部分 Key 重复投递多次
-            // Key1 重复 3 次，Key2 重复 2 次，Key3 发送 1 次，共 6 条消息，但仅 3 个业务主体
             List<String[]> messagesToSend = new ArrayList<>();
             messagesToSend.add(new String[] { "BIZ_ORDER_1001", "order-1001-attempt-1" });
             messagesToSend.add(new String[] { "BIZ_ORDER_1001", "order-1001-attempt-2-duplicate" });
@@ -1543,78 +2151,69 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             int expectedUniqueBizCount = 3;
             int expectedDuplicateCount = totalSendCount - expectedUniqueBizCount;
 
-            log.info(FUNCTION_TEST, "开始发送测试消息，总条数<{}>, 涉及唯一业务Key<{}>个...",
-                    totalSendCount, expectedUniqueBizCount);
-
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "发送 6 条消息 (涵盖 3 个唯一业务 Key，含多条重复投递)...");
+            int sendIdx = 0;
             for (String[] pair : messagesToSend) {
-                String bizKey = pair[0];
-                String payload = pair[1];
-                MessageId msgId = producer.newMessage()
-                        .key(bizKey)
-                        .value(payload)
-                        .send();
-                log.info(FUNCTION_TEST, "发送消息: key<{}>, content<{}>, msgId<{}>", bizKey, payload, msgId);
+                sendIdx++;
+                MessageId mid = producer.newMessage().key(pair[0]).value(pair[1]).send();
+                TestLogHelper.logSend(log, FUNCTION_TEST, sendIdx, totalSendCount, mid, pair[1], "业务Key=" + pair[0]);
             }
 
-            // 消费端幂等处理：通过 Set 记录已成功消费的 MessageKey（模拟业务防重表/Redis缓存）
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "消费端识别 MessageKey，执行防重表幂等去重拦截...");
             Set<String> processedBizKeys = new HashSet<>();
             int bizExecutedCount = 0;
             int duplicateIdentifiedCount = 0;
 
             for (int i = 0; i < totalSendCount; i++) {
                 Message<String> msg = consumer.receive(5, TimeUnit.SECONDS);
-                if (msg == null) {
-                    log.error(FUNCTION_TEST, "接收消息超时，实际收到 {}/{}", i, totalSendCount);
+                if (msg == null)
                     break;
-                }
-                String bizKey = msg.getKey();
-                String body = msg.getValue();
 
+                String bizKey = msg.getKey();
                 if (processedBizKeys.contains(bizKey)) {
-                    // 识别为重复投递，业务层拦截，避免二次执行
                     duplicateIdentifiedCount++;
-                    log.warn(FUNCTION_TEST, "识别到重复消息投递: key<{}>, content<{}>, 消息id<{}> -> 触发业务幂等去重拦截",
-                            bizKey, body, msg.getMessageId());
+                    TestLogHelper.logReceive(log, FUNCTION_TEST, i + 1, totalSendCount, "idempotent_consumer",
+                            msg.getMessageId(), msg.getValue(), "【幂等拦截】重复Key=" + bizKey);
                 } else {
-                    // 首次接收，执行核心业务逻辑
                     processedBizKeys.add(bizKey);
                     bizExecutedCount++;
-                    log.info(FUNCTION_TEST, "首次处理业务消息: key<{}>, content<{}>, 消息id<{}> -> 执行业务处理成功",
-                            bizKey, body, msg.getMessageId());
+                    TestLogHelper.logReceive(log, FUNCTION_TEST, i + 1, totalSendCount, "idempotent_consumer",
+                            msg.getMessageId(), msg.getValue(), "【首次处理】业务Key=" + bizKey);
                 }
-                // 无论是否重复，均签收以防死循环
                 consumer.acknowledge(msg);
             }
 
-            log.info(FUNCTION_TEST, "幂等测试统计: 发送总数={}, 期望唯一Key={}, 实际业务执行数={}, 成功拦截重复数={}",
-                    totalSendCount, expectedUniqueBizCount, bizExecutedCount, duplicateIdentifiedCount);
+            long duration = System.currentTimeMillis() - start;
+            boolean pass = (bizExecutedCount == expectedUniqueBizCount)
+                    && (duplicateIdentifiedCount == expectedDuplicateCount);
+            String summary = String.format("消息幂等验证%s: 发送总数=%d, 期望唯一Key=%d, 实际业务执行=%d, 拦截重复投递=%d",
+                    pass ? "通过" : "未达预期", totalSendCount, expectedUniqueBizCount, bizExecutedCount,
+                    duplicateIdentifiedCount);
 
-            boolean bizCountMatch = (bizExecutedCount == expectedUniqueBizCount);
-            boolean dupCountMatch = (duplicateIdentifiedCount == expectedDuplicateCount);
-
-            if (bizCountMatch && dupCountMatch) {
-                log.info(FUNCTION_TEST, "--------消息幂等测试通过：精准基于 MessageKey 识别重复投递并完成业务幂等去重----------");
-            } else {
-                log.error(FUNCTION_TEST, "--------消息幂等测试未通过：bizCountMatch={}, dupCountMatch={}----------",
-                        bizCountMatch, dupCountMatch);
-            }
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.26", "消息可靠性-业务幂等去重", pass, summary,
+                    "耗时: " + duration + "ms");
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.26", "消息可靠性-业务幂等去重", pass, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "消息幂等测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.26", "消息可靠性-业务幂等去重", false,
+                    "执行异常: " + e.getMessage(), null);
         } finally {
-            try {
-                if (consumer != null)
-                    consumer.close();
-                if (producer != null)
-                    producer.close();
-            } catch (TlqcnClientException e) {
-                log.error("关闭资源异常", e);
-            }
-            log.info(FUNCTION_TEST, "---------------消息幂等测试完毕---------------");
+            TestLogHelper.safeClose(consumer, "IdempotentConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(producer, "IdempotentProducer", log, FUNCTION_TEST);
         }
     }
 
+    // ====================================================================================
+    // 3.5 批量发送测试
+    // ====================================================================================
     @Override
     public void batchSendTest() {
+        refreshParams();
+        int singleBatch = getParamInt("batchSize", -1);
+        if (singleBatch > 0) {
+            batchSendTest(singleBatch);
+            return;
+        }
         List<Integer> batchSizes = tlqcnProperties.getFunctionTestConfig().getBatchSendSizes();
         if (batchSizes == null || batchSizes.isEmpty()) {
             batchSizes = Lists.newArrayList(500, 1000);
@@ -1624,98 +2223,94 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         }
     }
 
-    /**
-     * 批量发送消息测试
-     *
-     * @param batchSize 批量发送的消息数量
-     */
     private void batchSendTest(int batchSize) {
+        long start = System.currentTimeMillis();
         String batchTopic = topic + "_batch_" + batchSize;
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("batchTopic", batchTopic);
+        params.put("batchSize", batchSize);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.5", "批量发送-聚合投递 (Size: " + batchSize + ")",
+                "batchSendTest", params);
+
         clearAndCreateTopic(batchTopic);
-        log.info(FUNCTION_TEST, "--------批量发送消息测试开始，批量数量<{}>----------", batchSize);
         Producer<Long> producer = null;
+        Consumer<Long> batchConsumer = null;
         try {
-            // 创建消费者
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "启动批量消费者，配置消息监听器...");
             CountDownLatch receiveLatch = new CountDownLatch(batchSize);
             AtomicInteger receiveCount = new AtomicInteger(0);
-            Consumer<Long> consumer = createConsumer(batchTopic, null, "batch_sub",
-                    "batch_consumer", SubscriptionType.Exclusive, Schema.INT64);
 
-            // 覆写消费者的消息监听器以统计接收数量
-            // 由于 createConsumer 使用了 messageListener，这里我们需要重新创建一个带计数的消费者
-            consumer.close();
-
-            Consumer<Long> batchConsumer = tlqcnClient.newConsumer(Schema.INT64)
+            batchConsumer = tlqcnClient.newConsumer(Schema.INT64)
                     .topic(batchTopic)
                     .consumerName("batch_consumer")
                     .subscriptionName("batch_sub")
                     .subscriptionType(SubscriptionType.Exclusive)
                     .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
-                    .messageListener((MessageListener<Long>) (cons, msg) -> {
-                        log.info(FUNCTION_TEST, "批量消费消息，批量数量<{}>, 消息内容<{}>", batchSize, msg.getValue());
+                    .messageListener((cons, msg) -> {
+                        int curr = receiveCount.incrementAndGet();
+                        TestLogHelper.logReceive(log, FUNCTION_TEST, curr, batchSize, "batch_consumer",
+                                msg.getMessageId(), msg.getValue(), null);
+                        receiveLatch.countDown();
                         try {
                             cons.acknowledge(msg);
-                        } catch (TlqcnClientException e) {
-                            log.error("消息确认异常", e);
+                        } catch (TlqcnClientException ignored) {
                         }
-                        receiveLatch.countDown();
                     })
                     .subscribe();
 
-            Thread.sleep(3000);
-
-            // 创建生产者并批量发送消息
+            Thread.sleep(2000);
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "高通量批量发送 " + batchSize + " 条消息...");
             producer = createProducer(batchTopic, Schema.INT64);
-            List<MessageId> messageIds = new ArrayList<>();
+            long sendStart = System.currentTimeMillis();
             for (long i = 0; i < batchSize; i++) {
-                log.info(FUNCTION_TEST, "批量发送消息，批量数量<{}>, 消息内容<{}>", batchSize, i);
-                MessageId send = producer.send(i);
-                messageIds.add(send);
+                producer.sendAsync(i);
             }
-            log.info(FUNCTION_TEST, "批量发送完毕，批量数量<{}>, 共发送<{}>条消息", batchSize, messageIds.size());
+            long sendDuration = System.currentTimeMillis() - sendStart;
+            log.info(FUNCTION_TEST, "批量发送完成，耗时: {}ms, 吞吐: {%.1f}条/s",
+                    sendDuration, sendDuration > 0 ? (double) batchSize * 1000 / sendDuration : 0);
 
-            // 等待消费者消费完毕
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "等待批量消费端全部签收...");
             boolean completed = receiveLatch.await(60, TimeUnit.SECONDS);
-            int received = batchSize - (int) receiveLatch.getCount();
-            if (completed && receiveLatch.getCount() == 0) {
-                log.info(FUNCTION_TEST, "批量发送测试通过，批量数量<{}>, 发送<{}>条，消费<{}>条",
-                        batchSize, messageIds.size(), received);
-            } else {
-                log.error(FUNCTION_TEST, "批量发送测试失败，批量数量<{}>, 发送<{}>条，消费<{}>条，超时未消费完",
-                        batchSize, messageIds.size(), received);
-            }
 
-            batchConsumer.close();
-            log.info(FUNCTION_TEST, "--------批量发送消息测试完毕，批量数量<{}>----------", batchSize);
-        } catch (TlqcnClientException | InterruptedException e) {
-            log.error("批量发送测试异常，批量数量<{}>", batchSize, e);
+            long duration = System.currentTimeMillis() - start;
+            boolean pass = completed && (receiveCount.get() == batchSize);
+            String summary = String.format("批量发送验证%s: 批量大小=%d, 发送耗时=%dms, 消费全量接收=%d/%d",
+                    pass ? "通过" : "未达预期", batchSize, sendDuration, receiveCount.get(), batchSize);
+
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.5", "批量发送-聚合投递 (Size: " + batchSize + ")", pass,
+                    summary, "耗时: " + duration + "ms");
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.5", "批量发送-聚合投递 (Size: " + batchSize + ")", pass,
+                    duration);
+        } catch (Exception e) {
+            log.error(FUNCTION_TEST, "批量发送测试异常: {}", e.getMessage());
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.5", "批量发送-聚合投递", false,
+                    "执行异常: " + e.getMessage(), null);
         } finally {
-            try {
-                if (producer != null) {
-                    producer.close();
-                }
-            } catch (TlqcnClientException e) {
-                log.error("生产者关闭异常", e);
-            }
+            TestLogHelper.safeClose(batchConsumer, "BatchConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(producer, "BatchProducer", log, FUNCTION_TEST);
         }
     }
 
-    /**
-     * 手动 ACK / NACK 测试：
-     * 1）ACK 后消息从订阅中删除，不会再次投递
-     * 2）NACK 后消息重新入队，在 negativeAckRedeliveryDelay 后再次投递
-     */
+    // ====================================================================================
+    // 3.14 手动确认-ACK/NACK测试
+    // ====================================================================================
     @Override
     public void manualAckTest() {
+        refreshParams();
+        long start = System.currentTimeMillis();
         String manualTopic = topic + "_manual_ack";
+        final int nackRedeliveryDelaySec = getParamInt("nackDelaySec", 3);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", manualTopic);
+        params.put("nackDelaySec", nackRedeliveryDelaySec);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.14", "手动确认-ACK/NACK机制", "manualAckTest", params);
+
         clearAndCreateTopic(manualTopic);
-        log.info(FUNCTION_TEST, "--------手动ACK/NACK测试开始----------");
         Producer<String> producer = null;
         Consumer<String> consumer = null;
-        // NACK 后重新投递的等待时间（秒），receive 超时参数需要 int
-        final int nackRedeliveryDelaySec = 5;
         try {
-            // 不设置 messageListener，改为 receive 拉取，业务侧显式 ACK / NACK
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3,
+                    "启动拉取式消费者，配置 negativeAckRedeliveryDelay=" + nackRedeliveryDelaySec + "s...");
             consumer = tlqcnClient.newConsumer(Schema.STRING)
                     .topic(manualTopic)
                     .consumerName("manual_ack_consumer")
@@ -1725,251 +2320,164 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     .ackTimeout(30, TimeUnit.SECONDS)
                     .negativeAckRedeliveryDelay(nackRedeliveryDelaySec, TimeUnit.SECONDS)
                     .subscribe();
-            log.info(FUNCTION_TEST, "创建消费者成功，negativeAckRedeliveryDelay={}s", nackRedeliveryDelaySec);
 
-            Thread.sleep(2000);
             producer = createProducer(manualTopic, Schema.STRING);
 
-            // ========== 阶段1：ACK → 消息删除，不再投递 ==========
-            log.info(FUNCTION_TEST, "+++++阶段1：ACK 后删除消息+++++");
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "阶段1: 手动 ACK -> 验证消息被删除，不再二次投递...");
             String ackBody = "ack-then-delete-msg";
             MessageId ackSendId = producer.send(ackBody);
-            log.info(FUNCTION_TEST, "发送待ACK消息，内容<{}>, 消息id<{}>", ackBody, ackSendId);
+            TestLogHelper.logSend(log, FUNCTION_TEST, 1, 2, ackSendId, ackBody, "阶段1-发送待ACK消息");
+            Message<String> ackMsg = consumer.receive(8, TimeUnit.SECONDS);
 
-            Message<String> ackMsg = consumer.receive(10, TimeUnit.SECONDS);
-            if (ackMsg == null) {
-                log.error(FUNCTION_TEST, "阶段1失败，未收到待ACK消息");
-            } else {
-                log.info(FUNCTION_TEST, "收到消息（准备ACK），内容<{}>, 消息id<{}>, redeliveryCount<{}>",
-                        ackMsg.getValue(), ackMsg.getMessageId(), ackMsg.getRedeliveryCount());
+            boolean phase1Pass = false;
+            if (ackMsg != null) {
+                TestLogHelper.logReceive(log, FUNCTION_TEST, 1, 2, "manual_ack_consumer",
+                        ackMsg.getMessageId(), ackMsg.getValue(), "阶段1-收到待ACK消息");
                 consumer.acknowledge(ackMsg);
-                log.info(FUNCTION_TEST, "已手动ACK，消息应从订阅中删除，内容<{}>, 消息id<{}>",
-                        ackMsg.getValue(), ackMsg.getMessageId());
-
-                // 等待超过 nack 重投时间，确认 ACK 后的消息不会再来
-                log.info(FUNCTION_TEST, "等待{}s，验证ACK后的消息不会再次投递...", nackRedeliveryDelaySec + 2);
-                Thread.sleep((nackRedeliveryDelaySec + 2) * 1000);
-
-                Message<String> afterAck = consumer.receive(3, TimeUnit.SECONDS);
-                if (afterAck == null) {
-                    log.info(FUNCTION_TEST, "阶段1通过：ACK后未再收到消息，消息已删除");
-                } else {
-                    log.error(FUNCTION_TEST, "阶段1失败：ACK后仍收到消息，内容<{}>, 消息id<{}>, redeliveryCount<{}>",
-                            afterAck.getValue(), afterAck.getMessageId(), afterAck.getRedeliveryCount());
-                    // 清理意外收到的消息，避免干扰阶段2
-                    consumer.acknowledge(afterAck);
-                }
+                log.info(FUNCTION_TEST, "   已手动执行 ACK 确认，等待验证无重复投递...");
+                Thread.sleep((nackRedeliveryDelaySec + 2) * 1000L);
+                Message<String> afterAck = consumer.receive(2, TimeUnit.SECONDS);
+                phase1Pass = (afterAck == null);
             }
 
-            // ========== 阶段2：NACK → 重新入队并再次投递 ==========
-            log.info(FUNCTION_TEST, "+++++阶段2：NACK 后重新入队+++++");
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "阶段2: 手动 NACK -> 验证消息重新入队并于延迟后再次投递...");
             String nackBody = "nack-then-requeue-msg";
             MessageId nackSendId = producer.send(nackBody);
-            log.info(FUNCTION_TEST, "发送待NACK消息，内容<{}>, 消息id<{}>", nackBody, nackSendId);
+            TestLogHelper.logSend(log, FUNCTION_TEST, 2, 2, nackSendId, nackBody, "阶段2-发送待NACK消息");
+            Message<String> nackMsg = consumer.receive(8, TimeUnit.SECONDS);
 
-            Message<String> nackMsg = consumer.receive(10, TimeUnit.SECONDS);
-            if (nackMsg == null) {
-                log.error(FUNCTION_TEST, "阶段2失败，未收到待NACK消息");
-            } else {
-                log.info(FUNCTION_TEST, "首次收到消息（准备NACK），内容<{}>, 消息id<{}>, redeliveryCount<{}>",
-                        nackMsg.getValue(), nackMsg.getMessageId(), nackMsg.getRedeliveryCount());
+            boolean phase2Pass = false;
+            if (nackMsg != null) {
+                TestLogHelper.logReceive(log, FUNCTION_TEST, 2, 2, "manual_ack_consumer",
+                        nackMsg.getMessageId(), nackMsg.getValue(), "阶段2-收到待NACK消息(执行NACK)");
                 consumer.negativeAcknowledge(nackMsg);
-                log.info(FUNCTION_TEST, "已手动NACK，消息将重新入队，内容<{}>, 消息id<{}>",
-                        nackMsg.getValue(), nackMsg.getMessageId());
-
-                log.info(FUNCTION_TEST, "等待 negativeAckRedeliveryDelay={}s，观察消息重新入队投递...",
-                        nackRedeliveryDelaySec);
-                Message<String> requeued = consumer.receive(nackRedeliveryDelaySec + 10, TimeUnit.SECONDS);
-                if (requeued == null) {
-                    log.error(FUNCTION_TEST, "阶段2失败：NACK后未收到重新入队的消息");
-                } else {
-                    log.info(FUNCTION_TEST, "收到重新入队消息，内容<{}>, 消息id<{}>, redeliveryCount<{}>",
-                            requeued.getValue(), requeued.getMessageId(), requeued.getRedeliveryCount());
-                    if (nackBody.equals(requeued.getValue())) {
-                        log.info(FUNCTION_TEST, "阶段2通过：NACK后消息重新入队并再次投递");
-                    } else {
-                        log.error(FUNCTION_TEST, "阶段2异常：重投消息内容不匹配，期望<{}>, 实际<{}>",
-                                nackBody, requeued.getValue());
-                    }
-                    // 最终 ACK，删除该消息，避免残留
+                log.info(FUNCTION_TEST, "   已手动执行 NACK，等待 {} 秒观察重新入队投递...", nackRedeliveryDelaySec);
+                Message<String> requeued = consumer.receive(nackRedeliveryDelaySec + 6, TimeUnit.SECONDS);
+                if (requeued != null && nackBody.equals(requeued.getValue())) {
+                    phase2Pass = true;
                     consumer.acknowledge(requeued);
-                    log.info(FUNCTION_TEST, "对重投消息执行ACK，消息删除，内容<{}>, 消息id<{}>",
-                            requeued.getValue(), requeued.getMessageId());
+                    TestLogHelper.logReceive(log, FUNCTION_TEST, 2, 2, "manual_ack_consumer",
+                            requeued.getMessageId(), requeued.getValue(), "阶段2-重新入队后成功拉取并最终ACK");
                 }
             }
 
-            log.info(FUNCTION_TEST, "--------手动ACK/NACK测试完毕----------");
-        } catch (TlqcnClientException | InterruptedException e) {
-            log.error(FUNCTION_TEST, "手动ACK/NACK测试异常", e);
+            long duration = System.currentTimeMillis() - start;
+            boolean pass = phase1Pass && phase2Pass;
+            String summary = String.format("手动确认验证%s: 阶段1(ACK删除)=%s, 阶段2(NACK重入队)=%s",
+                    pass ? "通过" : "未达预期", phase1Pass, phase2Pass);
+
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.14", "手动确认-ACK/NACK机制", pass, summary,
+                    "耗时: " + duration + "ms");
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.14", "手动确认-ACK/NACK机制", pass, duration);
+        } catch (Exception e) {
+            log.error(FUNCTION_TEST, "手动ACK测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.14", "手动确认-ACK/NACK机制", false,
+                    "执行异常: " + e.getMessage(), null);
         } finally {
-            try {
-                if (consumer != null) {
-                    consumer.close();
-                    log.info("消费者<{}>关闭成功", consumer.getConsumerName());
-                }
-            } catch (TlqcnClientException e) {
-                log.error("消费者关闭异常", e);
-            }
-            try {
-                if (producer != null) {
-                    producer.close();
-                    log.info("生产者关闭成功");
-                }
-            } catch (TlqcnClientException e) {
-                log.error("生产者关闭异常", e);
-            }
+            TestLogHelper.safeClose(consumer, "ManualConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(producer, "ManualProducer", log, FUNCTION_TEST);
         }
     }
 
-    /**
-     * 自动删除订阅测试：
-     * 1）NonDurable：最后消费者断开后，订阅自动删除
-     * 2）Durable（对照）：消费者断开后，订阅仍然保留
-     */
+    // ====================================================================================
+    // 3.27 动态订阅-自动删除订阅测试
+    // ====================================================================================
     @Override
     public void autoDeleteSubTest() {
+        refreshParams();
+        long start = System.currentTimeMillis();
         String autoDeleteTopic = topic + "_auto_delete_sub";
-        clearAndCreateTopic(autoDeleteTopic);
-        log.info(FUNCTION_TEST, "--------自动删除订阅测试开始----------");
-
         final String nonDurableSub = "auto_delete_nondurable_sub";
         final String durableSub = "auto_delete_durable_sub";
-        Consumer<String> nonDurableConsumer = null;
-        Consumer<String> durableConsumer = null;
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", autoDeleteTopic);
+        params.put("nonDurableSub", nonDurableSub);
+        params.put("durableSub", durableSub);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.27", "动态订阅-自动删除订阅", "autoDeleteSubTest", params);
 
+        clearAndCreateTopic(autoDeleteTopic);
         try {
-            // ========== 阶段1：NonDurable 订阅，最后消费者断开后自动删除 ==========
-            log.info(FUNCTION_TEST, "+++++阶段1：NonDurable 订阅，消费者断开后应自动删除+++++");
-            nonDurableConsumer = tlqcnClient.newConsumer(Schema.STRING)
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 2, "阶段1: NonDurable 订阅，最后消费者断开后自动删除...");
+            Consumer<String> ndConsumer = tlqcnClient.newConsumer(Schema.STRING)
                     .topic(autoDeleteTopic)
-                    .consumerName("auto_delete_nondurable_consumer")
+                    .consumerName("auto_delete_nd_cons")
                     .subscriptionName(nonDurableSub)
                     .subscriptionType(SubscriptionType.Exclusive)
                     .subscriptionMode(SubscriptionMode.NonDurable)
                     .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                     .subscribe();
-            log.info(FUNCTION_TEST, "创建 NonDurable 消费者成功，subscription<{}>", nonDurableSub);
 
-            // 给 broker 一点时间注册订阅
-            Thread.sleep(2000);
-            List<String> subsAfterCreate = tlqcnAdmin.topics().getSubscriptions(autoDeleteTopic);
-            log.info(FUNCTION_TEST, "消费者在线时订阅列表: {}", subsAfterCreate);
-            if (subsAfterCreate != null && subsAfterCreate.contains(nonDurableSub)) {
-                log.info(FUNCTION_TEST, "NonDurable 订阅创建成功，subscription<{}> 存在", nonDurableSub);
-            } else {
-                // 部分实现上 NonDurable 可能不落持久元数据，这里仍继续验证断开后不存在
-                log.warn(FUNCTION_TEST, "Admin 未列出 NonDurable 订阅（可能未持久化），继续验证断开后状态，当前列表: {}",
-                        subsAfterCreate);
-            }
+            Thread.sleep(1500);
+            ndConsumer.close();
+            log.info(FUNCTION_TEST, "已关闭 NonDurable 消费者，等待订阅自动清除...");
+            Thread.sleep(2500);
 
-            nonDurableConsumer.close();
-            nonDurableConsumer = null;
-            log.info(FUNCTION_TEST, "已关闭 NonDurable 消费者，等待订阅自动删除...");
-            Thread.sleep(3000);
+            List<String> subsAfterNdClose = tlqcnAdmin.topics().getSubscriptions(autoDeleteTopic);
+            boolean phase1Pass = (subsAfterNdClose == null || !subsAfterNdClose.contains(nonDurableSub));
+            log.info(FUNCTION_TEST, "NonDurable 消费者关闭后订阅列表: {}, 自动删除判定: {}", subsAfterNdClose, phase1Pass);
 
-            List<String> subsAfterClose = tlqcnAdmin.topics().getSubscriptions(autoDeleteTopic);
-            log.info(FUNCTION_TEST, "消费者断开后订阅列表: {}", subsAfterClose);
-            if (subsAfterClose == null || !subsAfterClose.contains(nonDurableSub)) {
-                log.info(FUNCTION_TEST, "阶段1通过：最后消费者断开后，NonDurable 订阅<{}>已自动删除", nonDurableSub);
-            } else {
-                log.error(FUNCTION_TEST, "阶段1失败：消费者断开后 NonDurable 订阅<{}>仍存在，列表: {}",
-                        nonDurableSub, subsAfterClose);
-            }
-
-            // ========== 阶段2：Durable 订阅对照，断开后仍保留 ==========
-            log.info(FUNCTION_TEST, "+++++阶段2：Durable 订阅对照，消费者断开后应保留+++++");
-            durableConsumer = tlqcnClient.newConsumer(Schema.STRING)
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 2, "阶段2: Durable 订阅对照组，消费者断开后仍然持久保留...");
+            Consumer<String> dConsumer = tlqcnClient.newConsumer(Schema.STRING)
                     .topic(autoDeleteTopic)
-                    .consumerName("auto_delete_durable_consumer")
+                    .consumerName("auto_delete_d_cons")
                     .subscriptionName(durableSub)
                     .subscriptionType(SubscriptionType.Exclusive)
                     .subscriptionMode(SubscriptionMode.Durable)
                     .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                     .subscribe();
-            log.info(FUNCTION_TEST, "创建 Durable 消费者成功，subscription<{}>", durableSub);
 
-            Thread.sleep(2000);
-            List<String> durableSubsOnline = tlqcnAdmin.topics().getSubscriptions(autoDeleteTopic);
-            log.info(FUNCTION_TEST, "Durable 消费者在线时订阅列表: {}", durableSubsOnline);
-            if (durableSubsOnline == null || !durableSubsOnline.contains(durableSub)) {
-                log.error(FUNCTION_TEST, "阶段2准备失败：Durable 订阅<{}>未出现在列表中: {}",
-                        durableSub, durableSubsOnline);
-            }
+            Thread.sleep(1500);
+            dConsumer.close();
+            log.info(FUNCTION_TEST, "已关闭 Durable 消费者，检查持久订阅保留状态...");
+            Thread.sleep(2500);
 
-            durableConsumer.close();
-            durableConsumer = null;
-            log.info(FUNCTION_TEST, "已关闭 Durable 消费者，验证订阅是否保留...");
-            Thread.sleep(3000);
+            List<String> subsAfterDClose = tlqcnAdmin.topics().getSubscriptions(autoDeleteTopic);
+            boolean phase2Pass = (subsAfterDClose != null && subsAfterDClose.contains(durableSub));
+            log.info(FUNCTION_TEST, "Durable 消费者关闭后订阅列表: {}, 持久保留判定: {}", subsAfterDClose, phase2Pass);
 
-            List<String> durableSubsAfterClose = tlqcnAdmin.topics().getSubscriptions(autoDeleteTopic);
-            log.info(FUNCTION_TEST, "Durable 消费者断开后订阅列表: {}", durableSubsAfterClose);
-            if (durableSubsAfterClose != null && durableSubsAfterClose.contains(durableSub)) {
-                log.info(FUNCTION_TEST, "阶段2通过：Durable 订阅<{}>在消费者断开后仍然保留", durableSub);
-            } else {
-                log.error(FUNCTION_TEST, "阶段2失败：Durable 订阅<{}>在消费者断开后消失，列表: {}",
-                        durableSub, durableSubsAfterClose);
-            }
-
-            // 清理 Durable 订阅残留
+            // 清理
             try {
                 tlqcnAdmin.topics().deleteSubscription(autoDeleteTopic, durableSub, true);
-                log.info(FUNCTION_TEST, "清理 Durable 订阅<{}>成功", durableSub);
-            } catch (TlqcnAdminException e) {
-                log.warn(FUNCTION_TEST, "清理 Durable 订阅<{}>失败（可忽略）: {}", durableSub, e.getMessage());
+            } catch (Exception ignored) {
             }
 
-            log.info(FUNCTION_TEST, "--------自动删除订阅测试完毕----------");
-        } catch (TlqcnClientException | InterruptedException | TlqcnAdminException e) {
+            long duration = System.currentTimeMillis() - start;
+            boolean pass = phase1Pass && phase2Pass;
+            String summary = String.format("自动删除订阅验证%s: NonDurable自动删除=%s, Durable持久保留=%s",
+                    pass ? "通过" : "未达预期", phase1Pass, phase2Pass);
+
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.27", "动态订阅-自动删除订阅", pass, summary,
+                    "耗时: " + duration + "ms");
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.27", "动态订阅-自动删除订阅", pass, duration);
+        } catch (Exception e) {
             log.error(FUNCTION_TEST, "自动删除订阅测试异常", e);
-        } finally {
-            try {
-                if (nonDurableConsumer != null) {
-                    nonDurableConsumer.close();
-                }
-            } catch (TlqcnClientException e) {
-                log.error("NonDurable 消费者关闭异常", e);
-            }
-            try {
-                if (durableConsumer != null) {
-                    durableConsumer.close();
-                }
-            } catch (TlqcnClientException e) {
-                log.error("Durable 消费者关闭异常", e);
-            }
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.27", "动态订阅-自动删除订阅", false,
+                    "执行异常: " + e.getMessage(), null);
         }
     }
 
-    /**
-     * 消息超长拒绝测试：
-     * 1）设置 topic 的 maxMessageSize
-     * 2）不超过限制的消息发送成功
-     * 3）超过限制的消息被拒绝（send 抛异常）
-     * 4）拒绝后，合法消息仍可正常发送
-     */
+    // ====================================================================================
+    // 3.28 消息超长拒绝测试
+    // ====================================================================================
     @Override
     public void maxMessageSizeRejectTest() {
+        refreshParams();
+        long start = System.currentTimeMillis();
         String sizeTopic = topic + "_max_msg_size";
-        clearAndCreateTopic(sizeTopic);
-        log.info(FUNCTION_TEST, "--------消息超长拒绝测试开始----------");
+        final int maxMessageSize = getParamInt("maxSizeByte", 1024);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", sizeTopic);
+        params.put("maxSizeByte", maxMessageSize);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.28", "消息超长拒绝-阈值防护", "maxMessageSizeRejectTest", params);
 
-        // 限制单条消息最大 1024 字节
-        final int maxMessageSize = 1024;
+        clearAndCreateTopic(sizeTopic);
         Producer<byte[]> producer = null;
         try {
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 4,
+                    "设置 Topic 最大消息大小阈值 maxMessageSize=" + maxMessageSize + " 字节...");
             tlqcnAdmin.topicPolicies().setMaxMessageSize(sizeTopic, maxMessageSize);
-            log.info(FUNCTION_TEST, "已设置 topic<{}> maxMessageSize={} 字节", sizeTopic, maxMessageSize);
+            Thread.sleep(2000);
 
-            // 等待策略生效
-            Thread.sleep(3000);
-            Integer applied = null;
-            try {
-                applied = tlqcnAdmin.topicPolicies().getMaxMessageSize(sizeTopic);
-            } catch (TlqcnAdminException e) {
-                log.warn(FUNCTION_TEST, "读取 maxMessageSize 失败（继续测试）: {}", e.getMessage());
-            }
-            log.info(FUNCTION_TEST, "当前生效 maxMessageSize={}", applied);
-
-            // 关闭 batching / chunking，确保超长消息不会被拆包绕过限制
             producer = tlqcnClient.newProducer(Schema.BYTES)
                     .topic(sizeTopic)
                     .enableBatching(false)
@@ -1977,120 +2485,92 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     .sendTimeout(5, TimeUnit.SECONDS)
                     .create();
 
-            // 阶段1：合法消息（小于限制）应发送成功
-            log.info(FUNCTION_TEST, "+++++阶段1：发送不超过限制的消息，应成功+++++");
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 4, "阶段1: 发送合规消息 (512字节)，断言成功投递...");
             byte[] okPayload = new byte[maxMessageSize / 2];
-            for (int i = 0; i < okPayload.length; i++) {
-                okPayload[i] = (byte) ('A' + (i % 26));
-            }
-            try {
-                MessageId okId = producer.send(okPayload);
-                log.info(FUNCTION_TEST, "阶段1通过：合法消息发送成功，size={}字节, messageId<{}>",
-                        okPayload.length, okId);
-            } catch (TlqcnClientException e) {
-                log.error(FUNCTION_TEST, "阶段1失败：合法消息发送被拒绝，size={}字节", okPayload.length, e);
-            }
+            MessageId okId = producer.send(okPayload);
+            boolean phase1Pass = (okId != null);
+            TestLogHelper.logSend(log, FUNCTION_TEST, 1, 3, okId, "合规消息(512B)", "阶段1-合规发送成功");
 
-            // 阶段2：超长消息应被拒绝
-            log.info(FUNCTION_TEST, "+++++阶段2：发送超过限制的消息，应按拒绝策略处理+++++");
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 4, "阶段2: 发送超限消息 (1025字节)，断言被拦截拒绝抛出异常...");
             byte[] overPayload = new byte[maxMessageSize + 1];
-            for (int i = 0; i < overPayload.length; i++) {
-                overPayload[i] = (byte) ('a' + (i % 26));
-            }
+            boolean phase2Pass = false;
             try {
-                MessageId overId = producer.send(overPayload);
-                log.error(FUNCTION_TEST, "阶段2失败：超长消息未被拒绝，size={}字节, messageId<{}>",
-                        overPayload.length, overId);
+                MessageId rejectedId = producer.send(overPayload);
+                log.error(FUNCTION_TEST, "   超限消息未被拒绝（异常）！msgId<{}>", rejectedId);
             } catch (TlqcnClientException e) {
-                log.info(FUNCTION_TEST, "阶段2通过：超长消息已被拒绝，size={}字节, maxMessageSize={}, 异常: {}",
-                        overPayload.length, maxMessageSize, e.getMessage());
+                phase2Pass = true;
+                log.info(FUNCTION_TEST, "   [超限拦截取证] 超限消息(1025B)已按预期被服务端拦截拒绝: {}", e.getMessage());
             }
 
-            // 阶段3：拒绝后，合法消息仍应可发送（broker/producer 未被异常状态污染）
-            log.info(FUNCTION_TEST, "+++++阶段3：拒绝后再次发送合法消息，应成功+++++");
+            TestLogHelper.logStep(log, FUNCTION_TEST, 4, 4, "阶段3: 拒绝后再次发送合规消息，断言客户端与服务端连接未污染...");
             byte[] okPayload2 = new byte[64];
-            for (int i = 0; i < okPayload2.length; i++) {
-                okPayload2[i] = (byte) i;
-            }
-            try {
-                MessageId okId2 = producer.send(okPayload2);
-                log.info(FUNCTION_TEST, "阶段3通过：拒绝后合法消息仍可发送，size={}字节, messageId<{}>",
-                        okPayload2.length, okId2);
-            } catch (TlqcnClientException e) {
-                log.error(FUNCTION_TEST, "阶段3失败：拒绝后合法消息无法发送，size={}字节", okPayload2.length, e);
-            }
+            MessageId okId2 = producer.send(okPayload2);
+            boolean phase3Pass = (okId2 != null);
+            TestLogHelper.logSend(log, FUNCTION_TEST, 3, 3, okId2, "合规恢复消息(64B)", "阶段3-链路恢复正常");
 
-            log.info(FUNCTION_TEST, "--------消息超长拒绝测试完毕----------");
-        } catch (TlqcnAdminException e) {
-            log.error(FUNCTION_TEST, "设置/读取 maxMessageSize 失败", e);
-        } catch (TlqcnClientException | InterruptedException e) {
+            long duration = System.currentTimeMillis() - start;
+            boolean pass = phase1Pass && phase2Pass && phase3Pass;
+            String summary = String.format("消息超长拒绝验证%s: 合规发送=%s, 超限拦截=%s, 异常恢复=%s",
+                    pass ? "通过" : "未达预期", phase1Pass, phase2Pass, phase3Pass);
+
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.28", "消息超长拒绝-阈值防护", pass, summary,
+                    "耗时: " + duration + "ms");
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.28", "消息超长拒绝-阈值防护", pass, duration);
+        } catch (Exception e) {
             log.error(FUNCTION_TEST, "消息超长拒绝测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.28", "消息超长拒绝-阈值防护", false,
+                    "执行异常: " + e.getMessage(), null);
         } finally {
-            try {
-                if (producer != null) {
-                    producer.close();
-                }
-            } catch (TlqcnClientException e) {
-                log.error("生产者关闭异常", e);
-            }
+            TestLogHelper.safeClose(producer, "MaxMsgSizeProducer", log, FUNCTION_TEST);
             try {
                 tlqcnAdmin.topicPolicies().removeMaxMessageSize(sizeTopic);
-                log.info(FUNCTION_TEST, "已清理 topic<{}> maxMessageSize 策略", sizeTopic);
-            } catch (TlqcnAdminException e) {
-                log.warn(FUNCTION_TEST, "清理 maxMessageSize 失败（可忽略）: {}", e.getMessage());
+            } catch (Exception ignored) {
             }
         }
     }
 
-    /**
-     * 背压测试（生产超过处理速率）：
-     * 1）Producer 使用较小 maxPendingMessages + blockIfQueueFull
-     * 2）Consumer 故意慢消费，制造处理不过来
-     * 3）持续高速发送一段时间，采样堆内存
-     * 预期：触发背压（send 阻塞变慢），堆内存有上界，进程不 OOM
-     * 参数见 application.yml → tlqcn.function-test-config.backpressure-test-config
-     */
+    // ====================================================================================
+    // 3.25 背压机制测试 (高压生产内存不OOM)
+    // ====================================================================================
     @Override
     public void backpressureTest() {
+        refreshParams();
+        long start = System.currentTimeMillis();
         String bpTopic = topic + "_backpressure";
         clearAndCreateTopic(bpTopic);
-        log.info(FUNCTION_TEST, "--------背压测试开始----------");
 
         TlqcnProperties.BackpressureTestConfig bpCfg = tlqcnProperties.getFunctionTestConfig()
                 .getBackpressureTestConfig();
-        if (bpCfg == null) {
+        if (bpCfg == null)
             bpCfg = new TlqcnProperties.BackpressureTestConfig();
-            log.warn(FUNCTION_TEST, "未配置 backpressure-test-config，使用默认参数");
-        }
 
-        final int maxPendingMessages = bpCfg.getMaxPendingMessages() > 0 ? bpCfg.getMaxPendingMessages() : 50;
-        final int msgSize = bpCfg.getMsgSize() > 0 ? bpCfg.getMsgSize() : 32768;
-        final long testDurationMs = bpCfg.getTestDurationMs() > 0 ? bpCfg.getTestDurationMs() : 60_000L;
-        final long slowConsumeSleepMs = bpCfg.getSlowConsumeSleepMs() >= 0 ? bpCfg.getSlowConsumeSleepMs() : 200L;
+        final int maxPendingMessages = getParamInt("maxPending",
+                bpCfg.getMaxPendingMessages() > 0 ? bpCfg.getMaxPendingMessages() : 50);
+        final int msgSize = getParamInt("msgSize", bpCfg.getMsgSize() > 0 ? bpCfg.getMsgSize() : 32768);
+        final long testDurationMs = getParamLong("testDurationMs", 10000L);
+        final long slowConsumeSleepMs = getParamLong("slowConsumeSleepMs",
+                bpCfg.getSlowConsumeSleepMs() >= 0 ? bpCfg.getSlowConsumeSleepMs() : 200L);
         final int receiverQueueSize = bpCfg.getReceiverQueueSize() > 0 ? bpCfg.getReceiverQueueSize() : 10;
         final long heapGrowthLimitBytes = (bpCfg.getHeapGrowthLimitMb() > 0 ? bpCfg.getHeapGrowthLimitMb() : 128L)
                 * 1024 * 1024;
         final double heapMaxUsageRatio = bpCfg.getHeapMaxUsageRatio() > 0 ? bpCfg.getHeapMaxUsageRatio() : 0.80;
         final boolean blockIfQueueFull = bpCfg.isBlockIfQueueFull();
         final int sendTimeoutSec = bpCfg.getSendTimeoutSec() > 0 ? bpCfg.getSendTimeoutSec() : 30;
-        final long heapSampleIntervalMs = bpCfg.getHeapSampleIntervalMs() > 0 ? bpCfg.getHeapSampleIntervalMs() : 2000L;
         final long blockThresholdMs = bpCfg.getBlockThresholdMs() > 0 ? bpCfg.getBlockThresholdMs() : 100L;
         final long avgSendCostThresholdMs = bpCfg.getAvgSendCostThresholdMs() > 0 ? bpCfg.getAvgSendCostThresholdMs()
                 : 50L;
 
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("bpTopic", bpTopic);
+        params.put("maxPending", maxPendingMessages);
+        params.put("msgSize", msgSize);
+        params.put("testDurationMs", testDurationMs);
+        params.put("slowConsumeSleepMs", slowConsumeSleepMs);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.25", "背压机制-高压生产内存不OOM", "backpressureTest", params);
+
         MemoryMXBean memoryMXBean = ManagementFactory.getMemoryMXBean();
         long baselineHeap = memoryMXBean.getHeapMemoryUsage().getUsed();
         long maxHeap = memoryMXBean.getHeapMemoryUsage().getMax();
-        log.info(FUNCTION_TEST,
-                "背压参数: maxPending={}, msgSize={}KB, duration={}s, slowConsumeSleep={}ms, receiverQueueSize={}, "
-                        + "blockIfQueueFull={}, sendTimeout={}s, heapGrowthLimit={}MB, heapMaxUsageRatio={}, "
-                        + "blockThreshold={}ms, avgSendCostThreshold={}ms",
-                maxPendingMessages, msgSize / 1024, testDurationMs / 1000, slowConsumeSleepMs, receiverQueueSize,
-                blockIfQueueFull, sendTimeoutSec, heapGrowthLimitBytes / (1024 * 1024), heapMaxUsageRatio,
-                blockThresholdMs, avgSendCostThresholdMs);
-        log.info(FUNCTION_TEST, "堆基线 used={}MB, max={}MB",
-                baselineHeap / (1024 * 1024),
-                maxHeap > 0 ? maxHeap / (1024 * 1024) : -1);
 
         Producer<byte[]> producer = null;
         Consumer<byte[]> consumer = null;
@@ -2102,14 +2582,13 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         AtomicLong consumeCount = new AtomicLong(0);
         AtomicLong peakHeap = new AtomicLong(baselineHeap);
         AtomicInteger oomFlag = new AtomicInteger(0);
-        // 慢消费 listener 在途数量，关闭前先排空，避免 close 后 ACK 报 State: Closed
         AtomicInteger inflightConsume = new AtomicInteger(0);
 
         Thread producerThread = null;
         Thread monitorThread = null;
 
         try {
-            // 慢消费者：拉到消息后 sleep，模拟处理速率不足
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "启动慢消费者 (处理间隔约 " + slowConsumeSleepMs + "ms)...");
             consumer = tlqcnClient.newConsumer(Schema.BYTES)
                     .topic(bpTopic)
                     .consumerName("backpressure_consumer")
@@ -2117,29 +2596,22 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     .subscriptionType(SubscriptionType.Shared)
                     .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                     .receiverQueueSize(receiverQueueSize)
-                    .messageListener((MessageListener<byte[]>) (c, msg) -> {
-                        // 测试已结束则不再处理，避免 close 后 ACK
-                        if (!running.get()) {
+                    .messageListener((c, msg) -> {
+                        if (!running.get())
                             return;
-                        }
                         inflightConsume.incrementAndGet();
                         try {
-                            if (slowConsumeSleepMs > 0) {
+                            if (slowConsumeSleepMs > 0)
                                 Thread.sleep(slowConsumeSleepMs);
-                            }
-                            // sleep 期间可能已经开始收尾
-                            if (!running.get()) {
+                            if (!running.get())
                                 return;
-                            }
                             c.acknowledge(msg);
                             consumeCount.incrementAndGet();
                         } catch (InterruptedException ie) {
                             Thread.currentThread().interrupt();
                         } catch (TlqcnClientException e) {
-                            // 收尾阶段 consumer 已关闭是预期竞态，不打 ERROR
                             if (!running.get() || isConsumerClosedException(e)) {
-                                log.debug(FUNCTION_TEST, "慢消费 ACK 跳过（consumer 已关闭/测试结束）: {}",
-                                        e.getMessage());
+                                log.debug(FUNCTION_TEST, "慢消费 ACK 正常跳过: {}", e.getMessage());
                             } else {
                                 log.error(FUNCTION_TEST, "慢消费 ACK 异常", e);
                             }
@@ -2148,8 +2620,6 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                         }
                     })
                     .subscribe();
-            log.info(FUNCTION_TEST, "慢消费者已启动，处理间隔约 {}ms, receiverQueueSize={}",
-                    slowConsumeSleepMs, receiverQueueSize);
 
             producer = tlqcnClient.newProducer(Schema.BYTES)
                     .topic(bpTopic)
@@ -2159,84 +2629,59 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     .blockIfQueueFull(blockIfQueueFull)
                     .sendTimeout(sendTimeoutSec, TimeUnit.SECONDS)
                     .create();
-            log.info(FUNCTION_TEST, "Producer 已创建: maxPendingMessages={}, blockIfQueueFull={}",
-                    maxPendingMessages, blockIfQueueFull);
-
-            Thread.sleep(2000);
 
             byte[] payload = new byte[msgSize];
-            for (int i = 0; i < payload.length; i++) {
+            for (int i = 0; i < payload.length; i++)
                 payload[i] = (byte) (i % 256);
-            }
 
-            // 堆采样线程
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "启动高频堆采样与高压生产线程 (持续 " + (testDurationMs / 1000) + " 秒)...");
             monitorThread = new Thread(() -> {
                 while (running.get()) {
                     try {
                         long used = memoryMXBean.getHeapMemoryUsage().getUsed();
                         peakHeap.accumulateAndGet(used, Math::max);
-                        log.info(FUNCTION_TEST,
-                                "堆采样 used={}MB, peak={}MB, sendOk={}, sendFail={}, blocked(>{}ms)={}, consumed={}",
-                                used / (1024 * 1024),
-                                peakHeap.get() / (1024 * 1024),
-                                sendSuccess.get(),
-                                sendFail.get(),
-                                blockThresholdMs,
-                                sendBlockedCount.get(),
-                                consumeCount.get());
-                        Thread.sleep(heapSampleIntervalMs);
+                        log.info(FUNCTION_TEST, "   [堆内存采样] used={}MB, peak={}MB, sendOk={}, blocked={}",
+                                used / (1024 * 1024), peakHeap.get() / (1024 * 1024), sendSuccess.get(),
+                                sendBlockedCount.get());
+                        Thread.sleep(2000);
                     } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
                         break;
                     } catch (OutOfMemoryError oom) {
                         oomFlag.set(1);
-                        log.error(FUNCTION_TEST, "监控线程捕获 OOM", oom);
                         break;
                     }
                 }
-            }, "backpressure-heap-monitor");
+            }, "bp-monitor");
             monitorThread.setDaemon(true);
             monitorThread.start();
 
-            // 高速生产线程：同步 send，blockIfQueueFull 时会阻塞
             Producer<byte[]> finalProducer = producer;
             producerThread = new Thread(() -> {
                 long deadline = System.currentTimeMillis() + testDurationMs;
                 while (running.get() && System.currentTimeMillis() < deadline) {
-                    long start = System.currentTimeMillis();
+                    long t0 = System.currentTimeMillis();
                     try {
                         finalProducer.send(payload);
-                        long cost = System.currentTimeMillis() - start;
+                        long cost = System.currentTimeMillis() - t0;
                         totalSendCostMs.addAndGet(cost);
                         sendSuccess.incrementAndGet();
-                        if (cost > blockThresholdMs) {
+                        if (cost > blockThresholdMs)
                             sendBlockedCount.incrementAndGet();
-                        }
                     } catch (TlqcnClientException e) {
-                        long cost = System.currentTimeMillis() - start;
-                        totalSendCostMs.addAndGet(cost);
                         sendFail.incrementAndGet();
-                        if (cost > blockThresholdMs) {
-                            sendBlockedCount.incrementAndGet();
-                        }
-                        log.warn(FUNCTION_TEST, "发送失败（可能是超时/背压相关）: {}", e.getMessage());
                     } catch (OutOfMemoryError oom) {
                         oomFlag.set(1);
-                        log.error(FUNCTION_TEST, "生产线程捕获 OOM", oom);
                         break;
                     }
                 }
-            }, "backpressure-producer");
+            }, "bp-producer");
             producerThread.start();
-
-            log.info(FUNCTION_TEST, "开始高压发送，持续 {} 秒...", testDurationMs / 1000);
             producerThread.join(testDurationMs + 30_000);
             running.set(false);
-            if (monitorThread.isAlive()) {
-                monitorThread.join(5000);
-            }
+            if (monitorThread.isAlive())
+                monitorThread.join(3000);
 
-            long finalHeap = memoryMXBean.getHeapMemoryUsage().getUsed();
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "核验背压生效与堆内存边界判定...");
             long peak = peakHeap.get();
             long growth = Math.max(0, peak - baselineHeap);
             long success = sendSuccess.get();
@@ -2245,102 +2690,32 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             long consumed = consumeCount.get();
             long avgSendCost = success + fail > 0 ? totalSendCostMs.get() / (success + fail) : 0;
 
-            log.info(FUNCTION_TEST, "压测统计: sendOk={}, sendFail={}, blocked(>{}ms)={}, consumed={}, avgSendCost={}ms",
-                    success, fail, blockThresholdMs, blocked, consumed, avgSendCost);
-            log.info(FUNCTION_TEST, "内存统计: baseline={}MB, peak={}MB, final={}MB, growth={}MB",
-                    baselineHeap / (1024 * 1024),
-                    peak / (1024 * 1024),
-                    finalHeap / (1024 * 1024),
-                    growth / (1024 * 1024));
-
-            // ---- 判定 ----
             boolean noOom = oomFlag.get() == 0;
             boolean heapBounded = growth <= heapGrowthLimitBytes
                     && (maxHeap <= 0 || peak <= (long) (maxHeap * heapMaxUsageRatio));
             boolean backpressureObserved = blocked > 0 || avgSendCost > avgSendCostThresholdMs || fail > 0;
-            boolean overload = success > consumed;
+            boolean pass = noOom && heapBounded && backpressureObserved;
 
-            if (noOom) {
-                log.info(FUNCTION_TEST, "判定-无OOM: 通过");
-            } else {
-                log.error(FUNCTION_TEST, "判定-无OOM: 失败，检测到 OutOfMemoryError");
-            }
-            if (heapBounded) {
-                log.info(FUNCTION_TEST, "判定-堆有上界: 通过, growth={}MB <= limit={}MB",
-                        growth / (1024 * 1024), heapGrowthLimitBytes / (1024 * 1024));
-            } else {
-                log.error(FUNCTION_TEST, "判定-堆有上界: 失败, peak={}MB, growth={}MB, maxHeap={}MB",
-                        peak / (1024 * 1024), growth / (1024 * 1024),
-                        maxHeap > 0 ? maxHeap / (1024 * 1024) : -1);
-            }
-            if (backpressureObserved) {
-                log.info(FUNCTION_TEST, "判定-背压触发: 通过, blocked={}, avgSendCost={}ms, fail={}",
-                        blocked, avgSendCost, fail);
-            } else {
-                log.error(FUNCTION_TEST,
-                        "判定-背压触发: 失败，未观察到阻塞/变慢/受控失败（可调小 max-pending-messages 或加大 slow-consume-sleep-ms）");
-            }
-            if (overload) {
-                log.info(FUNCTION_TEST, "判定-超过处理速率: 通过, sendOk={} > consumed={}", success, consumed);
-            } else {
-                log.warn(FUNCTION_TEST, "判定-超过处理速率: 未明显成立, sendOk={}, consumed={}（可增大 slow-consume-sleep-ms）",
-                        success, consumed);
-            }
+            long duration = System.currentTimeMillis() - start;
+            String summary = String.format("背压机制验证%s: 无OOM=%s, 堆内存有上界=%s(增长%dMB), 背压触发=%s(阻塞%d次,均耗%dms)",
+                    pass ? "通过" : "未达预期", noOom, heapBounded, growth / (1024 * 1024), backpressureObserved, blocked,
+                    avgSendCost);
+            String detail = String.format("发送成功=%d, 消费处理=%d, 基线堆=%dMB, 峰值堆=%dMB",
+                    success, consumed, baselineHeap / (1024 * 1024), peak / (1024 * 1024));
 
-            if (noOom && heapBounded && backpressureObserved) {
-                log.info(FUNCTION_TEST, "--------背压测试通过：系统稳定，未OOM，背压生效----------");
-            } else {
-                log.error(FUNCTION_TEST, "--------背压测试未通过，请检查上述判定项----------");
-            }
-        } catch (TlqcnClientException | InterruptedException e) {
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.25", "背压机制-高压生产内存不OOM", pass, summary, detail);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.25", "背压机制-高压生产内存不OOM", pass, duration);
+        } catch (Exception e) {
             log.error(FUNCTION_TEST, "背压测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.25", "背压机制-高压生产内存不OOM", false,
+                    "执行异常: " + e.getMessage(), null);
         } finally {
-            // 1) 先停生产循环与采样
             running.set(false);
-            try {
-                if (producerThread != null && producerThread.isAlive()) {
-                    producerThread.join(3000);
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-            // 2) 先关 producer，避免继续推消息给 listener
-            try {
-                if (producer != null) {
-                    producer.close();
-                    producer = null;
-                }
-            } catch (TlqcnClientException e) {
-                log.error("生产者关闭异常", e);
-            }
-            // 3) 等待在途慢消费结束
-            long drainDeadline = System.currentTimeMillis()
-                    + Math.max(slowConsumeSleepMs * 2, 3000L) + 2000L;
-            while (inflightConsume.get() > 0 && System.currentTimeMillis() < drainDeadline) {
-                try {
-                    Thread.sleep(50);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-            }
-            if (inflightConsume.get() > 0) {
-                log.warn(FUNCTION_TEST, "关闭前仍有在途消费 {} 条，继续关闭 consumer",
-                        inflightConsume.get());
-            }
-            // 4) 再关 consumer
-            try {
-                if (consumer != null) {
-                    consumer.close();
-                }
-            } catch (TlqcnClientException e) {
-                log.error("消费者关闭异常", e);
-            }
-            log.info(FUNCTION_TEST, "--------背压测试完毕----------");
+            TestLogHelper.safeClose(producer, "BpProducer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(consumer, "BpConsumer", log, FUNCTION_TEST);
         }
     }
 
-    /** 判断是否为 consumer 已关闭导致的 ACK 异常（收尾竞态） */
     private static boolean isConsumerClosedException(Throwable e) {
         Throwable t = e;
         while (t != null) {

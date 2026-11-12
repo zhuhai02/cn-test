@@ -15,6 +15,8 @@
   <description>cn-test</description>
   <properties>
     <java.version>17</java.version>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
   </properties>
   <dependencies>
     <dependency>
@@ -128,6 +130,20 @@
 
   <build>
     <plugins>
+      <!-- 明确指定编译器编码为 UTF-8，彻底解决 Windows 下编译时类常量池中文乱码问题 -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.13.0</version>
+        <configuration>
+          <source>17</source>
+          <target>17</target>
+          <encoding>UTF-8</encoding>
+          <compilerArgs>
+            <arg>-parameters</arg>
+          </compilerArgs>
+        </configuration>
+      </plugin>
       <!-- 分离lib -->
       <plugin>
         <!--这个插件就是把依赖的jar包复制出来放到编译后的target/lib目录，并且在打包时候排除内部依赖-->
@@ -189,12 +205,11 @@
               <mainClass>com.tongtech.cntest.CnTestApplication</mainClass>
             </manifest>
           </archive>
-          <!-- 打包时忽略的文件（也就是不打进jar包里的文件），将resources下的所有文件全部排除 -->
+          <!-- 打包时忽略的文件（也就是不打进jar包里的文件），将配置文件排除并外置 -->
           <excludes>
             <exclude>**/*.properties</exclude>
             <exclude>**/*.xml</exclude>
             <exclude>**/*.yml</exclude>
-            <exclude>static/**</exclude>
             <exclude>templates/**</exclude>
           </excludes>
         </configuration>
@@ -229,7 +244,6 @@
           </execution>
         </executions>
       </plugin>
-
 
     </plugins>
   </build>

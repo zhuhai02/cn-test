@@ -12,4 +12,9 @@ public interface RotTestService {
     void consumerPullTest();
 
     void consumerPushTest();
+
+    /**
+     * 刷新运行时动态配置参数
+     */
+    default void refreshParams() {}
 }

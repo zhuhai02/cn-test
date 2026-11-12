@@ -7,19 +7,19 @@ spring:
 tlqcn:
   client:
     # TLQ-CN 集群连接地址（基于 pulsar/tlqcn 协议）
-    service-url: tlqcn://10.10.22.133:6650
+    service-url: tlqcn://10.10.22.136:6650
     # TLQ-CN HTTP 服务管理地址（用于 TlqcnAdmin 创建/清理/查询 Topic）
-    service-http-url: http://10.10.22.133:8080
+    service-http-url: http://10.10.22.136:8080
     # 客户端鉴权配置
     authentication:
       enabled: false
       token:
     # 主备集群容灾自动切换配置（对应 POC 5.1）
     failover-config:
-      primary-url: tlqcn://10.10.22.174:6651,10.10.22.175:6651,10.10.22.176:6651
-      primary-http-url: http://10.10.22.174:8081,10.10.22.175:8081,10.10.22.176:8081
-      secondary-url: tlqcn://10.10.22.175:6650
-      secondary-http-url: http://10.10.22.175:8080
+      primary-url: lqcn://10.10.22.133:4740
+      primary-http-url: http://10.10.22.133:3623
+      secondary-url: tlqcn://10.10.22.136:6650
+      secondary-http-url: http://10.10.22.136:8080
       delay: 30
       switch-back-delay: 60
       check-interval: 2000
@@ -30,13 +30,13 @@ tlqcn:
   # ==============================================================================
   function-test-config:
     # [总开关] 原生功能测试总开关：true 时应用启动自动执行以下开启为 true 的子用例
-    enabled: true
-    topic: "persistent://public/default/testTopic7"
+    enabled: false
+    topic: "persistent://public/default/test_delay_param"
     public-key-path: gm_PublicKey.pem
     private-key-path: gm_PrivateKey.pem
     consumer-num: 1
     topic-partition-num: 3
-    msg-num: 500
+    msg-num: 6
 
     # ------------------ 基础消息模型 ------------------
     # [POC 1.2] 同步发送测试：Producer.send 同步发送，验证 SendResult 与 MessageId
@@ -53,7 +53,7 @@ tlqcn:
     enabled-subscribe-type-test: false
 
     # [POC 5.3 & 5.4] 消息过滤测试：基于 Property 属性过滤以及 SQL92 表达式过滤 (如 tag1 IS NOT NULL)
-    enabled-message-filter-test: false
+    enabled-message-filter-test: true
 
     # [POC 5.8 & 8.5] 消息回溯测试：通过 Admin API 重置游标 Cursor / 位点，回溯重新消费历史消息
     enabled-message-seek-test: false
@@ -163,7 +163,7 @@ tlqcn:
   Rot-test-config:
     # [总开关] RocketMQ 协议测试总开关
     enabled: false
-    url: 10.10.22.162:30779;10.10.22.162:30780;10.10.22.162:30781
+    url: 10.10.22.133:9876
     topic: test1
     producer-group: group1
     consumer-group: group1
@@ -186,14 +186,17 @@ tlqcn:
   Aot-test-config:
     # [总开关] AMQP 协议测试总开关
     enabled: false
-    url: 10.10.22.162:15783
+    url: 10.10.22.133:5682
     topic: aot_test1
     msg-num: 10
     virtual-host: vhost1
-    routing-keys: lazy.orange.elephant,quick.brown.fox,orange
+    username: guest
+    password: guest
+    routing-keys: lazy.orange.elephant,quick.brown.fox,*.orange.*
     exchange-name: exchange1
     queue-name: queue1
     # AMQP 默认交换机路由测试
+    enabled-default-exchange-test: true
     enabled-defaul-exchange-test: true
     # AMQP Direct 直连交换机精准路由测试
     enabled-direct-exchange-test: false
@@ -208,7 +211,7 @@ tlqcn:
   Kot-test-config:
     # [总开关] Kafka 协议测试总开关
     enabled: false
-    url: rot1104.tlqcn:19095,rot1104.tlqcn:19096,rot1104.tlqcn:19097
+    url: 10.10.22.133:9292
     topic: test3
     msg-num: 10
     # Kafka 原生 Producer 同步发送测试
@@ -235,7 +238,7 @@ tlqcn:
   Jms-test-config:
     # [总开关] JMS 规范测试总开关
     enabled: false
-    broker-service-url: pulsar://10.10.22.174:6650,10.10.22.175:6650,10.10.22.176:6650
+    broker-service-url: pulsar://10.10.22.136:6650
     web-service-url: http://10.10.22.162:8080,10.10.22.175:8080,10.10.22.176:8080
     topic: persistent://public/default/jms-topic1
     msg-num: 10

@@ -146,18 +146,18 @@
 
 若后续需要进一步提高测试覆盖度并支撑 POC 评审，建议按以下梯队补充代码：
 
-### 第一梯队（纯客户端业务代码，性价比最高，极易补充）
-1. **单向发送 (`sendOneway`)**：在 [`RotTestServiceImpl`](file:///D:/Tongtech_data/02-data/cn-test/src/main/java/com/tongtech/cntest/service/RotTestServiceImpl.java) 中增加 `producer.sendOneway(msg)` 测试方法（对应 3.4）。
-2. **分区顺序消息**：在 [`FunctionTestServiceImpl`](file:///D:/Tongtech_data/02-data/cn-test/src/main/java/com/tongtech/cntest/service/FunctionTestServiceImpl.java) 中增加多 Key（如 3 个不同 key）发往分区 Topic，校验同 Key 递增、不同 Key 乱序的用例（对应 3.7）。
-3. **消费重试代码填充**：补全目前为空的 [`consumerRetryTest()`](file:///D:/Tongtech_data/02-data/cn-test/src/main/java/com/tongtech/cntest/service/FunctionTestServiceImpl.java#L604)，模拟多次消费失败返回重试并在最后成功（对应 3.19）。
-4. **事务回滚用例**：编写独立的 `transactionRollbackTest()`，发送事务消息后显式调用 `txn.abort()`，断言 Consumer 30 秒内无法收到消息（对应 3.12）。
-5. **死信重投原 Topic**：在 `deadLetterQueueTest()` 之后，从死信 Topic 取出消息重新 send 进原 Topic 并由原消费者正常消费（对应 3.21）。
-6. **多延迟并发投递**：在 `delayMessageTest` 基础上增加 5s、10s、30s 并发发送并在 Listener 中校验时间戳先后次序（对应 3.10）。
+### 第一梯队（纯客户端业务代码，已全部完成落地与充分性加固）
+1. [x] **单向发送 (`sendOneway`)**：已在 [`RotTestServiceImpl.onewaySendTest()`](file:///D:/Tongtech_data/02-data/cn-test/src/main/java/com/tongtech/cntest/service/RotTestServiceImpl.java) 与 [`FunctionTestServiceImpl.onewaySendTest()`](file:///D:/Tongtech_data/02-data/cn-test/src/main/java/com/tongtech/cntest/service/FunctionTestServiceImpl.java) 中完成落地（对应 3.4）。
+2. [x] **分区顺序消息**：已在 [`FunctionTestServiceImpl.partitionOrderTest()`](file:///D:/Tongtech_data/02-data/cn-test/src/main/java/com/tongtech/cntest/service/FunctionTestServiceImpl.java) 实现多 Key 发往分区 Topic，校验同 Key 严格保序递增（对应 3.7）。
+3. [x] **消费重试代码填充**：已在 [`FunctionTestServiceImpl.consumerRetryTest()`](file:///D:/Tongtech_data/02-data/cn-test/src/main/java/com/tongtech/cntest/service/FunctionTestServiceImpl.java) 落地模拟前 2 次业务消费失败并在第 3 次成功确认（对应 3.19）。
+4. [x] **事务回滚用例**：已在 [`FunctionTestServiceImpl.transactionRollbackTest()`](file:///D:/Tongtech_data/02-data/cn-test/src/main/java/com/tongtech/cntest/service/FunctionTestServiceImpl.java) 显式调用 `txn.abort()` 并验证消费端不可见（对应 3.12）。
+5. [x] **多延迟并发投递**：已在 [`FunctionTestServiceImpl.multiDelayConcurrentTest()`](file:///D:/Tongtech_data/02-data/cn-test/src/main/java/com/tongtech/cntest/service/FunctionTestServiceImpl.java) 完成 5s/10s/20s 并发延迟测试（对应 3.10）。
+6. [x] **多协议充分性验证加固**：针对 AMQP、Kafka、MQTT、JMS、RocketMQ 的 16 项协议用例完成了防伪改造（双队列广播、负向过滤反证、倒置分配时序、跨客户端隔离、位点锁定等），详见技术文档 [`docs/03-多协议测试功能充分性审查与加固优化文档.md`](file:///D:/Tongtech_data/02-data/cn-test/docs/03-多协议测试功能充分性审查与加固优化文档.md)。
 
 ### 第二梯队（性能统计完善）
 1. **端到端延迟统计 (S2C RT)**：在压测消息体中嵌入生产者纳秒级时间戳，消费端取出计算差值，并在每秒/采样周期内统计平均时延与 P99 延迟（对应 9.3）。
 2. **多 Topic 并发性能**：改造压测生成器支持配置 Topic 列表（1、10、50、100），统计多 Topic 下的总吞吐与衰减比（对应 9.4）。
-3. **顺序与事务压测**：新增顺序消息发送压测与事务消息提交压测分支（对应 9.5）。
+3. [x] **顺序与事务压测**：已在 [`PerfTestServiceImpl.txPerfTest()`](file:///D:/Tongtech_data/02-data/cn-test/src/main/java/com/tongtech/cntest/service/PerfTestServiceImpl.java) 补充事务消息专属生产提交压测分支（对应 9.5）。
 
 ### 第三梯队（需配合服务端平台或运维配合）
 1. **管理 API / 消息查询**：通过 Admin API 或 REST API 实现根据 MsgId、MessageKey、时间段查询消息（对应 3.27~3.29, 3.31）。

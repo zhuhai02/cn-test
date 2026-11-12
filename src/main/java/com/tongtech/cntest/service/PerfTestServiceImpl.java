@@ -8,25 +8,28 @@ import com.tongtech.tlqcn.shade.io.netty.channel.EventLoop;
 import com.tongtech.cntest.config.TlqcnProperties;
 import com.tongtech.cntest.service.api.PerfTestService;
 import com.tongtech.cntest.utils.PaddingDecimalFormat;
+import com.tongtech.cntest.utils.TestLogHelper;
+
 import java.text.DecimalFormat;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.Marker;
 import org.slf4j.MarkerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -36,8 +39,8 @@ public class PerfTestServiceImpl implements PerfTestService {
     private static final Logger log = LoggerFactory.getLogger(PerfTestServiceImpl.class);
     private static final Logger producerLog = LoggerFactory.getLogger("PERF_PRODUCER_TEST_LOGGER");
     private static final Logger consumerLog = LoggerFactory.getLogger("PERF_CONSUMER_TEST_LOGGER");
-    private static final Marker PERF_PRODUCER_TEST = MarkerFactory.getMarker("PERF_PRODUCER_TEST") ;
-    private static final Marker PERF_CONSUMER_TEST = MarkerFactory.getMarker("PERF_CONSUMER_TEST") ;
+    private static final Marker PERF_PRODUCER_TEST = MarkerFactory.getMarker("PERF_PRODUCER_TEST");
+    private static final Marker PERF_CONSUMER_TEST = MarkerFactory.getMarker("PERF_CONSUMER_TEST");
 
     private static final LongAdder messagesSent = new LongAdder();
     private static final LongAdder bytesSent = new LongAdder();
@@ -45,22 +48,22 @@ public class PerfTestServiceImpl implements PerfTestService {
     private static final LongAdder bytesReceived = new LongAdder();
     private static final ConcurrentLinkedQueue<Long> latencySamples = new ConcurrentLinkedQueue<>();
     static final DecimalFormat THROUGHPUTFORMAT = new PaddingDecimalFormat("0.0", 8);
-    private final AtomicBoolean isStop = new AtomicBoolean(false);
 
-    private final AtomicBoolean isTesting = new AtomicBoolean(true);
+    private final AtomicBoolean isStop = new AtomicBoolean(false);
+    private final AtomicBoolean isTesting = new AtomicBoolean(false);
+    private volatile Future<?> metricsReporterFuture = null;
 
     private final AtomicLong produceNum = new AtomicLong(0);
-
     private final AtomicLong consummerNum = new AtomicLong(0);
 
-    private final String topic;
-    private final boolean enabled;
-    private final long batchingMaxPublishDelay;
-    private final long testTimePerCase;
-    private final int batchingMaxMessages;
-    private final long logInterval;
-    private final long caseInterval;
-    private final long closeTime;
+    private String topic;
+    private boolean enabled;
+    private long batchingMaxPublishDelay;
+    private long testTimePerCase;
+    private int batchingMaxMessages;
+    private long logInterval;
+    private long caseInterval;
+    private long closeTime;
 
     private final ExecutorService perfTestExecutorService;
     private final TlqcnClient tlqcnClient;
@@ -75,74 +78,51 @@ public class PerfTestServiceImpl implements PerfTestService {
         this.tlqcnAdmin = tlqcnAdmin;
         this.perfTestExecutorService = perfTestExecutorService;
         this.tlqcnProperties = tlqcnProperties;
-        this.topic = tlqcnProperties.getPerfParamConfigs().getTopic();
-        this.enabled = tlqcnProperties.getPerfParamConfigs().isEnabled();
-        this.batchingMaxPublishDelay= tlqcnProperties.getPerfParamConfigs()
-                .getBatchingMaxPublishDelay();
-        this.testTimePerCase= tlqcnProperties.getPerfParamConfigs().getTestTimePerCase();
-        this.batchingMaxMessages= tlqcnProperties.getPerfParamConfigs().getBatchingMaxMessages();
-        this.logInterval= tlqcnProperties.getPerfParamConfigs().getLogInterval();
-        this.caseInterval= tlqcnProperties.getPerfParamConfigs().getCaseInterval();
-        this.closeTime= tlqcnProperties.getPerfParamConfigs().getCloseTime();
+        refreshParams();
+    }
+
+    @Override
+    public synchronized void refreshParams() {
+        if (tlqcnProperties != null && tlqcnProperties.getPerfParamConfigs() != null) {
+            TlqcnProperties.PerfParamConfig c = tlqcnProperties.getPerfParamConfigs();
+            this.topic = c.getTopic();
+            this.enabled = c.isEnabled();
+            this.batchingMaxPublishDelay = c.getBatchingMaxPublishDelay();
+            this.testTimePerCase = c.getTestTimePerCase();
+            this.batchingMaxMessages = c.getBatchingMaxMessages();
+            this.logInterval = c.getLogInterval();
+            this.caseInterval = c.getCaseInterval();
+            this.closeTime = c.getCloseTime();
+        }
     }
 
     /**
-     * 测试前先清理topic
+     * 启动周期性吞吐量与时延统计报告线程
      */
-    private void clearAndCreateTopic(int partitionNum) {
-//        try {
-//            tlqcnAdmin.topics().deletePartitionedTopic(topic, true);
-//            log.info("删除topic<{}>成功", topic);
-//        } catch (TlqcnAdminException e) {
-//        }
-//
-//        try {
-//            tlqcnAdmin.topics().createPartitionedTopic(topic, partitionNum);
-//            log.info("创建topic<{}>成功", topic);
-//        } catch (TlqcnAdminException e) {
-//            log.error("创建topic<{}>异常", topic, e);
-//        }
-    }
-
-
-    private Producer<byte[]> createProducer() {
-        try {
-            return tlqcnClient.newProducer(Schema.BYTES)
-                    .topic(topic)
-                    .sendTimeout(0, TimeUnit.SECONDS)
-                    .batchingMaxPublishDelay(batchingMaxPublishDelay, TimeUnit.MILLISECONDS)
-                    .batchingMaxMessages(batchingMaxMessages)
-                    .batchingMaxBytes(5 * 1024 * 1024)
-                    .blockIfQueueFull(true)
-                    .create();
-        } catch (TlqcnClientException e) {
-            log.error("创建producer异常", e);
-        }
-        return null;
-    }
-
-
-    @Override
-    @Scheduled(cron = "${tlqcn.perf-param-configs.cron}")
-    //@EventListener(ApplicationReadyEvent.class)
-    public void startTest() {
-        if (!enabled) {
-            log.info("性能测试未开启");
+    private synchronized void startMetricsReporter() {
+        if (isTesting.get()) {
             return;
         }
         isTesting.set(true);
-        log.info("性能测试开启");
-        perfTestExecutorService.execute(() -> {
+        metricsReporterFuture = perfTestExecutorService.submit(() -> {
             long oldTime = System.nanoTime();
-            while (isTesting.get()) {
+            long interval = logInterval > 0 ? logInterval : 5000;
+            while (isTesting.get() && !Thread.currentThread().isInterrupted()) {
                 try {
-                    Thread.sleep(logInterval);
+                    Thread.sleep(interval);
                 } catch (InterruptedException e) {
+                    break;
+                }
+                if (!isTesting.get()) {
                     break;
                 }
 
                 long now = System.nanoTime();
                 double elapsed = (now - oldTime) / 1e9;
+                if (elapsed <= 0) {
+                    continue;
+                }
+
                 double sentRate = messagesSent.sumThenReset() / elapsed;
                 double sentThroughput = bytesSent.sumThenReset() / elapsed / 1024 / 1024;
 
@@ -164,73 +144,90 @@ public class PerfTestServiceImpl implements PerfTestService {
                 }
 
                 producerLog.info(PERF_PRODUCER_TEST,
-                        "生产指标: {} msg/s --- {} MB/s --- {} msg{}",
+                        "生产指标: {} msg/s --- {} MB/s --- 总发送 {} msg{}",
                         THROUGHPUTFORMAT.format(sentRate), THROUGHPUTFORMAT.format(sentThroughput), produceNum.get(), rtInfo);
 
                 consumerLog.info(PERF_CONSUMER_TEST,
-                        "消费指标: {}  msg/s --- {} MB/s --- {}msg ",
-                        THROUGHPUTFORMAT.format(receivedRate), THROUGHPUTFORMAT.format(receivedThroughput),consummerNum.get());
+                        "消费指标: {} msg/s --- {} MB/s --- 总接收 {} msg",
+                        THROUGHPUTFORMAT.format(receivedRate), THROUGHPUTFORMAT.format(receivedThroughput), consummerNum.get());
 
                 oldTime = now;
             }
         });
-
-        if (tlqcnProperties.getPerfParamConfigs().isEnablePerfSyncTest()) {
-            startTest(0);
-        }
-
-        if (tlqcnProperties.getPerfParamConfigs().isEnablePerfAsyncTest()) {
-            startTest(1);
-        }
-
-        if (tlqcnProperties.getPerfParamConfigs().isEnablePerfTxTest()) {
-            startTest(2);
-        }
-        isTesting.set(false);
     }
 
-    private void startTest(int testMode) {
+    /**
+     * 停止周期性统计报告线程
+     */
+    private synchronized void stopMetricsReporter() {
+        isTesting.set(false);
+        if (metricsReporterFuture != null) {
+            metricsReporterFuture.cancel(true);
+            metricsReporterFuture = null;
+        }
+    }
+
+    private void clearAndCreateTopic(int partitionNum) {
+        // 保留原测试清理接口扩展位
+    }
+
+    private Producer<byte[]> createProducer() {
+        try {
+            return tlqcnClient.newProducer(Schema.BYTES)
+                    .topic(topic)
+                    .sendTimeout(0, TimeUnit.SECONDS)
+                    .batchingMaxPublishDelay(batchingMaxPublishDelay, TimeUnit.MILLISECONDS)
+                    .batchingMaxMessages(batchingMaxMessages)
+                    .batchingMaxBytes(5 * 1024 * 1024)
+                    .blockIfQueueFull(true)
+                    .create();
+        } catch (TlqcnClientException e) {
+            log.error("创建producer异常, topic: {}", topic, e);
+        }
+        return null;
+    }
+
+    @Override
+    @Scheduled(cron = "${tlqcn.perf-param-configs.cron}")
+    public void startTest() {
+        refreshParams();
+        if (!enabled) {
+            log.info("性能测试未开启 (tlqcn.perf-param-configs.enabled=false)");
+            return;
+        }
+        log.info("性能测试定时任务触发启动");
+
+        if (tlqcnProperties.getPerfParamConfigs().isEnablePerfSyncTest()) {
+            startCaseLoop(0);
+        }
+        if (tlqcnProperties.getPerfParamConfigs().isEnablePerfAsyncTest()) {
+            startCaseLoop(1);
+        }
+        if (tlqcnProperties.getPerfParamConfigs().isEnablePerfTxTest()) {
+            startCaseLoop(2);
+        }
+    }
+
+    private void startCaseLoop(int testMode) {
         for (TlqcnProperties.PerfCaseConfig config : tlqcnProperties.getPerfCaseConfigs()) {
-            produceNum.set(0);
-            consummerNum.set(0);
-            latencySamples.clear();
             if (testMode == 0) {
-                producerLog.info(PERF_PRODUCER_TEST, "同步开始测试，生产者数量：{}，消费者数量：{}，主题分区数量：{}，消息大小：{}，每个生产者线程数量：{}",
-                        config.getProducerNum(), config.getConsumerNum(), config.getTopicPartitionNum(),
-                        config.getMsgSize(), config.getPerProducerThreadNum());
-                consumerLog.info(PERF_CONSUMER_TEST, "同步开始测试，生产者数量：{}，消费者数量：{}，主题分区数量：{}，消息大小：{}，每个生产者线程数量：{}",
-                        config.getProducerNum(), config.getConsumerNum(), config.getTopicPartitionNum(),
-                        config.getMsgSize(), config.getPerProducerThreadNum());
                 syncPerfTest(config.getProducerNum(), config.getConsumerNum(), config.getTopicPartitionNum(),
                         config.getMsgSize(), config.getPerProducerThreadNum(), config.isConsumeAfterSend(),
                         config.isSyncAck());
             } else if (testMode == 1) {
-                producerLog.info(PERF_PRODUCER_TEST, "异步开始测试，生产者数量：{}，消费者数量：{}，主题分区数量：{}，消息大小：{}，每个生产者线程数量：{}",
-                        config.getProducerNum(), config.getConsumerNum(), config.getTopicPartitionNum(),
-                        config.getMsgSize(), config.getPerProducerThreadNum());
-
-                consumerLog.info(PERF_CONSUMER_TEST, "异步开始测试，生产者数量：{}，消费者数量：{}，主题分区数量：{}，消息大小：{}，每个生产者线程数量：{}",
-                        config.getProducerNum(), config.getConsumerNum(), config.getTopicPartitionNum(),
-                        config.getMsgSize(), config.getPerProducerThreadNum());
                 asyncPerfTest(config.getProducerNum(), config.getConsumerNum(), config.getTopicPartitionNum(),
                         config.getMsgSize(), config.getPerProducerThreadNum(), config.isConsumeAfterSend(),
                         config.isSyncAck());
             } else if (testMode == 2) {
-                producerLog.info(PERF_PRODUCER_TEST, "事务消息开始测试，生产者数量：{}，消费者数量：{}，主题分区数量：{}，消息大小：{}，每个生产者线程数量：{}",
-                        config.getProducerNum(), config.getConsumerNum(), config.getTopicPartitionNum(),
-                        config.getMsgSize(), config.getPerProducerThreadNum());
-
-                consumerLog.info(PERF_CONSUMER_TEST, "事务消息开始测试，生产者数量：{}，消费者数量：{}，主题分区数量：{}，消息大小：{}，每个生产者线程数量：{}",
-                        config.getProducerNum(), config.getConsumerNum(), config.getTopicPartitionNum(),
-                        config.getMsgSize(), config.getPerProducerThreadNum());
                 txPerfTest(config.getProducerNum(), config.getConsumerNum(), config.getTopicPartitionNum(),
                         config.getMsgSize(), config.getPerProducerThreadNum(), config.isConsumeAfterSend(),
                         config.isSyncAck());
             }
             try {
-                Thread.sleep(caseInterval);
+                Thread.sleep(Math.min(caseInterval, 5000));
             } catch (InterruptedException e) {
-                log.error("测试线程sleep异常", e);
+                log.error("测试轮次间隔 sleep 异常", e);
+                break;
             }
         }
     }
@@ -238,34 +235,55 @@ public class PerfTestServiceImpl implements PerfTestService {
     @Override
     public void syncPerfTest(int producerNum, int consumerNum, int topicPartitionNum, int msgSize,
                              int perProducerThreadNum, boolean consumeAfterSend, boolean syncAck) {
+        refreshParams();
+        long startTime = System.currentTimeMillis();
+        long testTime = this.testTimePerCase > 0 ? this.testTimePerCase : 10000;
+
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", topic);
+        params.put("producerNum", producerNum);
+        params.put("consumerNum", consumerNum);
+        params.put("topicPartitionNum", topicPartitionNum);
+        params.put("msgSize", msgSize);
+        params.put("perProducerThreadNum", perProducerThreadNum);
+        params.put("testTimePerCase", testTime);
+        params.put("consumeAfterSend", consumeAfterSend);
+        params.put("syncAck", syncAck);
+        TestLogHelper.logCaseStart(log, PERF_PRODUCER_TEST, "POC-9.1", "性能基准压测-同步发送与消费", "syncPerfTest", params);
+
+        produceNum.set(0);
+        consummerNum.set(0);
+        messagesSent.reset();
+        bytesSent.reset();
+        messagesReceived.reset();
+        bytesReceived.reset();
+        latencySamples.clear();
+
         clearAndCreateTopic(topicPartitionNum);
-        // 打开生产消费开关
         isStop.set(false);
-        // 线程池提交发送消息任务
+
+        TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 1, 3, "启动 " + producerNum + " 个生产者线程并初始化吞吐量实时监控...");
+        startMetricsReporter();
+
         for (int i = 0; i < producerNum; i++) {
             perfTestExecutorService.execute(() -> syncSend(perProducerThreadNum, msgSize));
         }
-        long testTime = testTimePerCase;
-        // 如果是先生产后消费，消费线程使用延迟任务提交
+
         if (consumeAfterSend) {
-            testTime += caseInterval;
+            TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 2, 3, "先生产后消费模式: 计划先生产 " + (testTime / 2000) + " 秒后提交消费线程...");
             EventLoop eventLoop = new DefaultEventLoop();
             eventLoop.schedule(() -> {
-                // 先关闭生产者
                 isStop.set(true);
                 try {
-                    Thread.sleep(caseInterval);
-                } catch (InterruptedException e) {
-                    throw new RuntimeException(e);
-                }
-                // 打开消费者
+                    Thread.sleep(Math.min(caseInterval, 2000));
+                } catch (InterruptedException ignored) {}
                 isStop.set(false);
-                // 提交消费任务
                 for (int i = 0; i < consumerNum; i++) {
                     perfTestExecutorService.execute(() -> startConsume(syncAck));
                 }
-            }, testTimePerCase / 2, TimeUnit.MINUTES);
+            }, testTime / 2, TimeUnit.MILLISECONDS);
         } else {
+            TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 2, 3, "并发生产与消费运行中 (计划时长 " + (testTime / 1000) + " 秒)...");
             for (int i = 0; i < consumerNum; i++) {
                 perfTestExecutorService.execute(() -> startConsume(syncAck));
             }
@@ -274,102 +292,157 @@ public class PerfTestServiceImpl implements PerfTestService {
         try {
             Thread.sleep(testTime);
         } catch (InterruptedException e) {
-            log.error("测试线程sleep异常", e);
+            log.warn(PERF_PRODUCER_TEST, "同步压测线程被中断，提前终止测试");
+            isStop.set(true);
+            Thread.currentThread().interrupt();
+        } finally {
+            isStop.set(true);
+            TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 3, 3, "停止发送与消费，等待资源回收并汇总性能指标...");
+            try {
+                Thread.sleep(Math.min(Math.max(closeTime, 1000), 3000));
+            } catch (InterruptedException ignored) {}
+            stopMetricsReporter();
         }
-        isStop.set(true);
 
-        // 停止2分钟待生产者和消费者关闭
-        try {
-            Thread.sleep(closeTime);
-        } catch (InterruptedException e) {
-            log.error("测试线程sleep异常", e);
-        }
+        long duration = System.currentTimeMillis() - startTime;
+        long totalProduced = produceNum.get();
+        long totalConsumed = consummerNum.get();
+        double durationSec = duration / 1000.0;
+        double tps = durationSec > 0 ? totalProduced / durationSec : 0;
+        double throughputMB = durationSec > 0 ? (totalProduced * (long) msgSize) / (1024.0 * 1024.0) / durationSec : 0;
+        boolean pass = totalProduced > 0;
+
+        String summary = String.format("同步性能压测完成: 总生产=%d条, 总消费=%d条, 均值TPS=%.1f msg/s, 吞吐量=%.2f MB/s",
+                totalProduced, totalConsumed, tps, throughputMB);
+        String detail = String.format("实测时长=%.1fs, 生产者=%d, 消费者=%d, 单包大小=%dB", durationSec, producerNum, consumerNum, msgSize);
+        TestLogHelper.logVerdict(log, PERF_PRODUCER_TEST, "POC-9.1", "性能基准压测-同步发送与消费", pass, summary, detail);
+        TestLogHelper.logCaseEnd(log, PERF_PRODUCER_TEST, "POC-9.1", "性能基准压测-同步发送与消费", pass, duration);
     }
-
 
     @Override
     public void asyncPerfTest(int producerNum, int consumerNum, int topicPartitionNum, int msgSize,
                               int perProducerThreadNum, boolean consumeAfterSend, boolean syncAck) {
+        refreshParams();
+        long startTime = System.currentTimeMillis();
+        long testTime = this.testTimePerCase > 0 ? this.testTimePerCase : 10000;
+
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", topic);
+        params.put("producerNum", producerNum);
+        params.put("consumerNum", consumerNum);
+        params.put("topicPartitionNum", topicPartitionNum);
+        params.put("msgSize", msgSize);
+        params.put("perProducerThreadNum", perProducerThreadNum);
+        params.put("testTimePerCase", testTime);
+        params.put("consumeAfterSend", consumeAfterSend);
+        params.put("syncAck", syncAck);
+        TestLogHelper.logCaseStart(log, PERF_PRODUCER_TEST, "POC-9.1", "性能基准压测-异步高频发送", "asyncPerfTest", params);
+
+        produceNum.set(0);
+        consummerNum.set(0);
+        messagesSent.reset();
+        bytesSent.reset();
+        messagesReceived.reset();
+        bytesReceived.reset();
+        latencySamples.clear();
+
         clearAndCreateTopic(topicPartitionNum);
-        // 打开生产消费开关
         isStop.set(false);
-        // 线程池提交发送消息任务
+
+        TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 1, 3, "启动 " + producerNum + " 个异步生产者线程并初始化吞吐量实时监控...");
+        startMetricsReporter();
+
         for (int i = 0; i < producerNum; i++) {
             perfTestExecutorService.execute(() -> asyncSend(perProducerThreadNum, msgSize));
         }
-        long testTime = testTimePerCase;
-        // 如果是先生产后消费，消费线程使用延迟任务提交
+
         if (consumeAfterSend) {
-            testTime += caseInterval;
+            TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 2, 3, "先生产后消费模式: 计划先生产 " + (testTime / 2000) + " 秒后启动消费...");
             EventLoop eventLoop = new DefaultEventLoop();
             eventLoop.schedule(() -> {
-                // 先关闭生产者
                 isStop.set(true);
                 try {
-                    Thread.sleep(caseInterval);
-                } catch (InterruptedException e) {
-                    throw new RuntimeException(e);
-                }
-                // 打开消费者
+                    Thread.sleep(Math.min(caseInterval, 2000));
+                } catch (InterruptedException ignored) {}
                 isStop.set(false);
-                // 提交消费任务
                 for (int i = 0; i < consumerNum; i++) {
                     perfTestExecutorService.execute(() -> startConsume(syncAck));
                 }
-            }, testTimePerCase / 2, TimeUnit.MINUTES);
+            }, testTime / 2, TimeUnit.MILLISECONDS);
         } else {
+            TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 2, 3, "并发异步生产与消费运行中 (计划时长 " + (testTime / 1000) + " 秒)...");
             for (int i = 0; i < consumerNum; i++) {
                 perfTestExecutorService.execute(() -> startConsume(syncAck));
             }
         }
-        // 测试10分钟后停止
+
         try {
             Thread.sleep(testTime);
         } catch (InterruptedException e) {
-            log.error("测试线程sleep异常", e);
+            log.warn(PERF_PRODUCER_TEST, "异步压测线程被中断，提前终止测试");
+            isStop.set(true);
+            Thread.currentThread().interrupt();
+        } finally {
+            isStop.set(true);
+            TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 3, 3, "停止发送与消费，等待资源回收并汇总性能指标...");
+            try {
+                Thread.sleep(Math.min(Math.max(closeTime, 1000), 3000));
+            } catch (InterruptedException ignored) {}
+            stopMetricsReporter();
         }
 
-        isStop.set(true);
+        long duration = System.currentTimeMillis() - startTime;
+        long totalProduced = produceNum.get();
+        long totalConsumed = consummerNum.get();
+        double durationSec = duration / 1000.0;
+        double tps = durationSec > 0 ? totalProduced / durationSec : 0;
+        double throughputMB = durationSec > 0 ? (totalProduced * (long) msgSize) / (1024.0 * 1024.0) / durationSec : 0;
+        boolean pass = totalProduced > 0;
 
-        // 停止2分钟待生产者和消费者关闭
-        try {
-            Thread.sleep(closeTime);
-        } catch (InterruptedException e) {
-            log.error("测试线程sleep异常", e);
-        }
+        String summary = String.format("异步性能压测完成: 总生产=%d条, 总消费=%d条, 均值TPS=%.1f msg/s, 吞吐量=%.2f MB/s",
+                totalProduced, totalConsumed, tps, throughputMB);
+        String detail = String.format("实测时长=%.1fs, 生产者=%d, 消费者=%d, 单包大小=%dB", durationSec, producerNum, consumerNum, msgSize);
+        TestLogHelper.logVerdict(log, PERF_PRODUCER_TEST, "POC-9.1", "性能基准压测-异步高频发送", pass, summary, detail);
+        TestLogHelper.logCaseEnd(log, PERF_PRODUCER_TEST, "POC-9.1", "性能基准压测-异步高频发送", pass, duration);
     }
 
     private void syncSend(int threadNum, int msgSize) {
-
         Producer<byte[]> producer = createProducer();
         if (producer == null) {
             return;
         }
         if (threadNum == 1) {
-            // 单线程发送消息
             while (!isStop.get()) {
+                long startNs = System.nanoTime();
                 try {
                     producer.send(new byte[msgSize]);
+                    long costNs = System.nanoTime() - startNs;
+                    if (latencySamples.size() < 10000) {
+                        latencySamples.offer(costNs);
+                    }
                     messagesSent.increment();
                     bytesSent.add(msgSize);
                     produceNum.incrementAndGet();
                 } catch (TlqcnClientException e) {
-                    log.error("发送消息异常", e);
+                    log.error("同步发送消息异常", e);
                 }
             }
         } else {
-            // 多线程发送消息
-            // 启动生产者线程发送消息
             for (int i = 0; i < threadNum; i++) {
                 perfTestExecutorService.execute(() -> {
                     while (!isStop.get()) {
+                        long startNs = System.nanoTime();
                         try {
                             producer.sendAsync(new byte[msgSize]).get();
+                            long costNs = System.nanoTime() - startNs;
+                            if (latencySamples.size() < 10000) {
+                                latencySamples.offer(costNs);
+                            }
                             messagesSent.increment();
                             bytesSent.add(msgSize);
                             produceNum.incrementAndGet();
                         } catch (ExecutionException | InterruptedException e) {
-                            log.error("发送消息异常", e);
+                            log.error("多线程同步发送消息异常", e);
                         }
                     }
                 });
@@ -377,9 +450,9 @@ public class PerfTestServiceImpl implements PerfTestService {
         }
         while (!isStop.get()) {
             try {
-                Thread.sleep(3000);
+                Thread.sleep(1000);
             } catch (InterruptedException e) {
-                log.error("测试线程sleep异常", e);
+                break;
             }
         }
         try {
@@ -390,30 +463,33 @@ public class PerfTestServiceImpl implements PerfTestService {
     }
 
     private void asyncSend(int threadNum, int msgSize) {
-
         Producer<byte[]> producer = createProducer();
         if (producer == null) {
             return;
         }
         byte[] bytes = new byte[msgSize];
-        // 启动生产者线程发送消息
         for (int i = 0; i < threadNum; i++) {
             perfTestExecutorService.execute(() -> {
                 while (!isStop.get()) {
+                    long startNs = System.nanoTime();
                     producer.sendAsync(bytes)
                             .thenAccept(messageId -> {
-                               messagesSent.increment();
-                               bytesSent.add(msgSize);
-                               produceNum.incrementAndGet();
+                                long costNs = System.nanoTime() - startNs;
+                                if (latencySamples.size() < 10000) {
+                                    latencySamples.offer(costNs);
+                                }
+                                messagesSent.increment();
+                                bytesSent.add(msgSize);
+                                produceNum.incrementAndGet();
                             });
                 }
             });
         }
         while (!isStop.get()) {
             try {
-                Thread.sleep(3000);
+                Thread.sleep(1000);
             } catch (InterruptedException e) {
-                log.error("测试线程sleep异常", e);
+                break;
             }
         }
         try {
@@ -450,15 +526,15 @@ public class PerfTestServiceImpl implements PerfTestService {
 
             while (!isStop.get()) {
                 try {
-                    Thread.sleep(10000);
+                    Thread.sleep(1000);
                 } catch (InterruptedException e) {
-                    log.error("测试线程sleep异常", e);
+                    break;
                 }
             }
             try {
                 consumer.close();
             } catch (TlqcnClientException e) {
-                log.error("关闭pconsumer异常", e);
+                log.error("关闭consumer异常", e);
             }
         } catch (TlqcnClientException e) {
             log.error("创建consumer异常", e);
@@ -471,31 +547,55 @@ public class PerfTestServiceImpl implements PerfTestService {
     @Override
     public void txPerfTest(int producerNum, int consumerNum, int topicPartitionNum, int msgSize,
                            int perProducerThreadNum, boolean consumeAfterSend, boolean syncAck) {
+        refreshParams();
+        long startTime = System.currentTimeMillis();
+        long testTime = this.testTimePerCase > 0 ? this.testTimePerCase : 10000;
+
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", topic);
+        params.put("producerNum", producerNum);
+        params.put("consumerNum", consumerNum);
+        params.put("topicPartitionNum", topicPartitionNum);
+        params.put("msgSize", msgSize);
+        params.put("perProducerThreadNum", perProducerThreadNum);
+        params.put("testTimePerCase", testTime);
+        params.put("consumeAfterSend", consumeAfterSend);
+        params.put("syncAck", syncAck);
+        TestLogHelper.logCaseStart(log, PERF_PRODUCER_TEST, "POC-9.5", "性能基准压测-事务消息性能", "txPerfTest", params);
+
+        produceNum.set(0);
+        consummerNum.set(0);
+        messagesSent.reset();
+        bytesSent.reset();
+        messagesReceived.reset();
+        bytesReceived.reset();
+        latencySamples.clear();
+
         clearAndCreateTopic(topicPartitionNum);
         isStop.set(false);
 
-        // 提交事务生产者发送任务
+        TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 1, 3, "启动 " + producerNum + " 个事务生产者并开启指标监控...");
+        startMetricsReporter();
+
         for (int i = 0; i < producerNum; i++) {
             perfTestExecutorService.execute(() -> txSend(perProducerThreadNum, msgSize));
         }
 
-        long testTime = testTimePerCase;
         if (consumeAfterSend) {
-            testTime += caseInterval;
+            TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 2, 3, "先生产后消费模式: 计划先生产 " + (testTime / 2000) + " 秒后启动消费...");
             EventLoop eventLoop = new DefaultEventLoop();
             eventLoop.schedule(() -> {
                 isStop.set(true);
                 try {
-                    Thread.sleep(caseInterval);
-                } catch (InterruptedException e) {
-                    throw new RuntimeException(e);
-                }
+                    Thread.sleep(Math.min(caseInterval, 2000));
+                } catch (InterruptedException ignored) {}
                 isStop.set(false);
                 for (int i = 0; i < consumerNum; i++) {
                     perfTestExecutorService.execute(() -> startConsume(syncAck));
                 }
-            }, testTimePerCase / 2, TimeUnit.MINUTES);
+            }, testTime / 2, TimeUnit.MILLISECONDS);
         } else {
+            TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 2, 3, "并发事务生产与消费运行中 (计划时长 " + (testTime / 1000) + " 秒)...");
             for (int i = 0; i < consumerNum; i++) {
                 perfTestExecutorService.execute(() -> startConsume(syncAck));
             }
@@ -504,16 +604,31 @@ public class PerfTestServiceImpl implements PerfTestService {
         try {
             Thread.sleep(testTime);
         } catch (InterruptedException e) {
-            log.error("测试线程sleep异常", e);
+            log.warn(PERF_PRODUCER_TEST, "事务压测线程被中断，提前终止测试");
+            isStop.set(true);
+            Thread.currentThread().interrupt();
+        } finally {
+            isStop.set(true);
+            TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 3, 3, "停止发送与消费，等待资源回收并汇总性能指标...");
+            try {
+                Thread.sleep(Math.min(Math.max(closeTime, 1000), 3000));
+            } catch (InterruptedException ignored) {}
+            stopMetricsReporter();
         }
 
-        isStop.set(true);
+        long duration = System.currentTimeMillis() - startTime;
+        long totalProduced = produceNum.get();
+        long totalConsumed = consummerNum.get();
+        double durationSec = duration / 1000.0;
+        double tps = durationSec > 0 ? totalProduced / durationSec : 0;
+        double throughputMB = durationSec > 0 ? (totalProduced * (long) msgSize) / (1024.0 * 1024.0) / durationSec : 0;
+        boolean pass = totalProduced > 0;
 
-        try {
-            Thread.sleep(closeTime);
-        } catch (InterruptedException e) {
-            log.error("测试线程sleep异常", e);
-        }
+        String summary = String.format("事务消息性能压测完成: 总提交=%d条, 总消费=%d条, 均值TPS=%.1f msg/s, 吞吐量=%.2f MB/s",
+                totalProduced, totalConsumed, tps, throughputMB);
+        String detail = String.format("实测时长=%.1fs, 生产者=%d, 消费者=%d, 单包大小=%dB", durationSec, producerNum, consumerNum, msgSize);
+        TestLogHelper.logVerdict(log, PERF_PRODUCER_TEST, "POC-9.5", "性能基准压测-事务消息性能", pass, summary, detail);
+        TestLogHelper.logCaseEnd(log, PERF_PRODUCER_TEST, "POC-9.5", "性能基准压测-事务消息性能", pass, duration);
     }
 
     private void txSend(int threadNum, int msgSize) {
@@ -557,9 +672,9 @@ public class PerfTestServiceImpl implements PerfTestService {
 
         while (!isStop.get()) {
             try {
-                Thread.sleep(3000);
+                Thread.sleep(1000);
             } catch (InterruptedException e) {
-                log.error("测试线程sleep异常", e);
+                break;
             }
         }
 

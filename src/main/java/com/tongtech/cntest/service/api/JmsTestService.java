@@ -10,4 +10,9 @@ public interface JmsTestService {
     void jms2P2PTest();
 
     void jms2PubSubTest();
+
+    /**
+     * 刷新运行时动态配置参数
+     */
+    default void refreshParams() {}
 }

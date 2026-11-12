@@ -49,6 +49,16 @@ public interface FunctionTestService {
     void messageTtlTest();
 
     /**
+     * 设置 TTL 测试生存时间（秒）
+     */
+    default void setTtlSec(int ttlSec) {}
+
+    /**
+     * 设置当前用例执行覆盖参数字典
+     */
+    default void setCustomCaseParams(java.util.Map<String, Object> params) {}
+
+    /**
      * 死信队列测试
      */
     void deadLetterQueueTest();
@@ -145,4 +155,9 @@ public interface FunctionTestService {
      * 背压测试：生产超过处理速率时触发背压，系统稳定不OOM
      */
     void backpressureTest();
+
+    /**
+     * 刷新运行时动态配置参数
+     */
+    default void refreshParams() {}
 }

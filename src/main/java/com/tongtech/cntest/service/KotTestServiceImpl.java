@@ -2,6 +2,7 @@ package com.tongtech.cntest.service;
 
 import com.tongtech.cntest.config.TlqcnProperties;
 import com.tongtech.cntest.service.api.KotTestService;
+import com.tongtech.cntest.utils.TestLogHelper;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
@@ -44,13 +45,21 @@ public class KotTestServiceImpl implements KotTestService {
     @Autowired
     public KotTestServiceImpl(TlqcnProperties tlqcnProperties) {
         this.tlqcnProperties = tlqcnProperties;
-        this.url = tlqcnProperties.getKotTestConfig().getUrl();
-        this.topic = tlqcnProperties.getKotTestConfig().getTopic();
-        this.msgNum = tlqcnProperties.getKotTestConfig().getMsgNum();
+        refreshParams();
+    }
+
+    @Override
+    public synchronized void refreshParams() {
+        if (tlqcnProperties.getKotTestConfig() != null) {
+            this.url = tlqcnProperties.getKotTestConfig().getUrl();
+            this.topic = tlqcnProperties.getKotTestConfig().getTopic();
+            this.msgNum = tlqcnProperties.getKotTestConfig().getMsgNum();
+        }
     }
 
     @Override
     public void startTest() {
+        refreshParams();
         try {
             if (tlqcnProperties.getKotTestConfig().isEnabledSyncSendTest()) {
                 syncSendTest();
@@ -79,118 +88,128 @@ public class KotTestServiceImpl implements KotTestService {
         props.put(ProducerConfig.BATCH_SIZE_CONFIG, 16384);  // 批次大小
         props.put(ProducerConfig.LINGER_MS_CONFIG, 1);  // 等待时间
         props.put(ProducerConfig.BUFFER_MEMORY_CONFIG, 33554432);  // 缓冲区大小
-        /*props.setProperty("group.protocol", "classic");
-
-        props.put("api.version.request", "true");
-        props.put("client.dns.lookup", "use_all_dns_ips");*/
-
         return new KafkaProducer<>(props);
     }
 
-
     @Override
     public void syncSendTest() {
-        log.info(PROTOCOL_TEST, "kafka协议同步发送测试开始");
+        refreshParams();
+        long start = System.currentTimeMillis();
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", topic);
+        params.put("msgNum", msgNum);
+        TestLogHelper.logCaseStart(log, PROTOCOL_TEST, "KOT-1", "Kafka协议-同步发送", "syncSendTest", params);
 
-        try {
-            KafkaProducer<String, String> producer = createProducer();
+        int sendOk = 0;
+        Set<Integer> partitions = new TreeSet<>();
+        try (KafkaProducer<String, String> producer = createProducer()) {
+            TestLogHelper.logStep(log, PROTOCOL_TEST, 1, 2, "创建 KafkaProducer 并按 Key 哈希同步发送 " + msgNum + " 条消息...");
 
             for (int i = 0; i < msgNum; i++) {
                 Date date = new Date();
-                String msgStr = "Kafka协议同步发送消息，num:" + i + ",time:" + date.getTime();
-                ProducerRecord<String, String> record = new ProducerRecord<>(topic, msgStr);
+                String key = "key_sync_" + (i % 3);
+                String msgStr = "Kafka协议同步发送消息[key=" + key + "]，num:" + i + ",time:" + date.getTime();
+                ProducerRecord<String, String> record = new ProducerRecord<>(topic, key, msgStr);
                 RecordMetadata metadata = producer.send(record).get();
-                log.info(PROTOCOL_TEST, msgStr + "，partition：<{}>，offset：<{}>", metadata.partition(), metadata.offset());
+                sendOk++;
+                partitions.add(metadata.partition());
+                TestLogHelper.logSend(log, PROTOCOL_TEST, i + 1, msgNum,
+                        metadata.partition() + "@" + metadata.offset(), msgStr, "key=" + key + ", topic=" + metadata.topic());
             }
 
-            log.info(PROTOCOL_TEST, "kafka协议同步发送测试完成");
-            producer.close();
+            long duration = System.currentTimeMillis() - start;
+            boolean pass = sendOk == msgNum;
+            String summary = String.format("Kafka同步发送验证%s: 发送成功=%d/%d, 分区覆盖=%s",
+                    pass ? "通过" : "未达预期", sendOk, msgNum, partitions);
+
+            TestLogHelper.logVerdict(log, PROTOCOL_TEST, "KOT-1", "Kafka协议-同步发送", pass, summary, "耗时: " + duration + "ms");
+            TestLogHelper.logCaseEnd(log, PROTOCOL_TEST, "KOT-1", "Kafka协议-同步发送", pass, duration);
         } catch (Exception e) {
             log.error(PROTOCOL_TEST, "kafka协议同步发送测试失败，topic：<{}>", topic, e);
+            TestLogHelper.logVerdict(log, PROTOCOL_TEST, "KOT-1", "Kafka协议-同步发送", false,
+                    "执行异常: " + e.getMessage(), null);
         }
     }
 
     @Override
     public void simpleConsumerTest() {
-        log.info(PROTOCOL_TEST, "kafka协议简单消费测试开始");
+        refreshParams();
+        long start = System.currentTimeMillis();
+        String batchTag = "kot_" + UUID.randomUUID().toString().substring(0, 8);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", topic);
+        params.put("msgNum", msgNum);
+        params.put("batchTag", batchTag);
+        TestLogHelper.logCaseStart(log, PROTOCOL_TEST, "KOT-2", "Kafka协议-生产与消费", "simpleConsumerTest", params);
 
-        // 1. 设置消费者配置参数
         Properties props = new Properties();
-        // Kafka 集群地址，多个用逗号分隔
         props.setProperty(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, url);
-        // 消费者组ID使用随机UUID，避免使用之前已提交偏移量的消费者组
-        props.setProperty(ConsumerConfig.GROUP_ID_CONFIG, "simple-group-" + UUID.randomUUID());
-        // 键和值的反序列化器
+        props.setProperty(ConsumerConfig.GROUP_ID_CONFIG, "kot-group-" + batchTag);
         props.setProperty(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
         props.setProperty(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
-        // 从何处开始消费: earliest(最早偏移量), latest(最新), none
         props.setProperty(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
-        // 是否自动提交偏移量，默认为true
-        props.setProperty(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "true");
-        // 自动提交偏移量的间隔时间
-        props.setProperty(ConsumerConfig.AUTO_COMMIT_INTERVAL_MS_CONFIG, "1000");
-        /*props.setProperty("group.protocol", "classic");
-        props.put("client.dns.lookup", "use_all_dns_ips");
-        props.put("connections.max.idle.ms", "540000");
-        props.put("request.timeout.ms", "30000");*/
+        props.setProperty(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false"); // 手动同步提交保证可靠性
 
-        // 2. 先发送消息
-        KafkaProducer<String, String> producer = createProducer();
-        try {
-            for (int j = 0; j < msgNum; j++) {
-                Date date = new Date();
-                String msgStr = "Kafka协议发送消息，num:" + j + ",time:" + date.getTime();
-                ProducerRecord<String, String> record = new ProducerRecord<>(topic, msgStr);
-                RecordMetadata metadata = producer.send(record).get();
-                log.info(PROTOCOL_TEST, msgStr + "，partition：<{}>，offset：<{}>", metadata.partition(), metadata.offset());
-            }
-            log.info(PROTOCOL_TEST, "kafka协议简单消费测试：消息发送完成，共<{}>条", msgNum);
-        } catch (Exception e) {
-            log.error(PROTOCOL_TEST, "kafka协议简单消费测试：消息发送失败", e);
-            producer.close();
-            return;
-        }
+        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(props);
+             KafkaProducer<String, String> producer = createProducer()) {
 
-        // 3. 创建 Kafka 消费者实例
-        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(props)) {
-
-            // 4. 订阅主题（可以订阅一个或多个）
+            TestLogHelper.logStep(log, PROTOCOL_TEST, 1, 3, "启动 KafkaConsumer 订阅 Topic 并等待分区协同分配...");
             consumer.subscribe(Collections.singletonList(topic));
 
-            // 等待消费者组重平衡完成，确保分区分配
+            // 等待 Rebalance 分区分配完成，避免先发后收因组初始化丢失消息
             int waitCount = 0;
-            while (consumer.assignment().isEmpty() && waitCount < 10) {
-                consumer.poll(Duration.ofMillis(100));
+            while (consumer.assignment().isEmpty() && waitCount < 15) {
+                consumer.poll(Duration.ofMillis(200));
                 waitCount++;
             }
-            log.info(PROTOCOL_TEST, "kafka协议简单消费测试：分区分配完成，partitions：<{}>", consumer.assignment());
+            log.info(PROTOCOL_TEST, "Kafka 消费者已分配分区: {}", consumer.assignment());
 
+            TestLogHelper.logStep(log, PROTOCOL_TEST, 2, 3, "生产 " + msgNum + " 条携带指纹 <" + batchTag + "> 的测试消息...");
+            Set<Integer> sentPartitions = new TreeSet<>();
+            for (int j = 0; j < msgNum; j++) {
+                Date date = new Date();
+                String key = "key_" + (j % 3);
+                String msgStr = String.format("Kafka协议测试消息[%s],num:%d,time:%d", batchTag, j, date.getTime());
+                ProducerRecord<String, String> record = new ProducerRecord<>(topic, key, msgStr);
+                RecordMetadata metadata = producer.send(record).get();
+                sentPartitions.add(metadata.partition());
+                TestLogHelper.logSend(log, PROTOCOL_TEST, j + 1, msgNum,
+                        metadata.partition() + "@" + metadata.offset(), msgStr, "key=" + key);
+            }
+
+            TestLogHelper.logStep(log, PROTOCOL_TEST, 3, 3, "拉取消息、校验批次指纹并同步提交位点...");
             int consumeCount = 0;
-            int i = 0;
+            Set<Integer> recvPartitions = new TreeSet<>();
+            long deadline = System.currentTimeMillis() + 15000;
 
-            while (i < 20 && consumeCount < msgNum) {
-                i++;
-                // 拉取消息，超时时间为1000毫秒
+            while (consumeCount < msgNum && System.currentTimeMillis() < deadline) {
                 ConsumerRecords<String, String> records = consumer.poll(Duration.ofMillis(1000));
-
                 for (ConsumerRecord<String, String> record : records) {
-                    log.info(PROTOCOL_TEST, "Kafka协议消费成功：<{}>", record.value());
-                    consumeCount++;
+                    if (record.value() != null && record.value().contains(batchTag)) {
+                        consumeCount++;
+                        recvPartitions.add(record.partition());
+                        TestLogHelper.logReceive(log, PROTOCOL_TEST, consumeCount, msgNum, "KafkaConsumer",
+                                record.partition() + "@" + record.offset(), record.value(), "key=" + record.key());
+                    } else {
+                        log.debug(PROTOCOL_TEST, "跳过历史残留或异构消息: offset={}", record.offset());
+                    }
                 }
-
                 if (!records.isEmpty()) {
                     consumer.commitSync();
                 }
-
-                Thread.sleep(1000 * 3);
             }
 
-            log.info(PROTOCOL_TEST, "kafka协议简单消费测试完成，共消费<{}>条消息", consumeCount);
-            producer.close();
-        } catch (InterruptedException e) {
-            log.error(PROTOCOL_TEST,"kafka协议简单消费测试失败",e);
+            long duration = System.currentTimeMillis() - start;
+            boolean pass = consumeCount >= msgNum;
+            String summary = String.format("Kafka生产消费验证%s: 发送=%d, 批次指纹消费=%d, 分区覆盖=(生产:%s, 消费:%s)",
+                    pass ? "通过" : "未达预期", msgNum, consumeCount, sentPartitions, recvPartitions);
+
+            TestLogHelper.logVerdict(log, PROTOCOL_TEST, "KOT-2", "Kafka协议-生产与消费", pass, summary, "耗时: " + duration + "ms");
+            TestLogHelper.logCaseEnd(log, PROTOCOL_TEST, "KOT-2", "Kafka协议-生产与消费", pass, duration);
         } catch (Exception e) {
-            log.error(PROTOCOL_TEST,"kafka协议简单消费测试失败",e);
+            log.error(PROTOCOL_TEST, "kafka协议简单消费测试失败", e);
+            TestLogHelper.logVerdict(log, PROTOCOL_TEST, "KOT-2", "Kafka协议-生产与消费", false,
+                    "执行异常: " + e.getMessage(), null);
         }
     }
 }

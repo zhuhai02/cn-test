@@ -16,8 +16,8 @@ tlqcn:
       token:
     # 主备集群容灾自动切换配置（对应 POC 5.1）
     failover-config:
-      primary-url: lqcn://10.10.22.133:4740
-      primary-http-url: http://10.10.22.133:3623
+      primary-url: tlqcn://10.10.22.133:6650
+      primary-http-url: http://10.10.22.133:8080
       secondary-url: tlqcn://10.10.22.136:6650
       secondary-http-url: http://10.10.22.136:8080
       delay: 30

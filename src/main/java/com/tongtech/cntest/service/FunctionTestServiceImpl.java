@@ -8,7 +8,6 @@ import com.tongtech.cntest.utils.TestLogHelper;
 import com.tongtech.tlqcn.client.MessageCryptoGm4Consumer;
 import com.tongtech.tlqcn.client.MessageCryptoGm4Producer;
 import com.tongtech.tlqcn.client.admin.TlqcnAdmin;
-import com.tongtech.tlqcn.client.admin.TlqcnAdminException;
 import com.tongtech.tlqcn.client.api.*;
 import com.tongtech.tlqcn.client.api.transaction.Transaction;
 import com.tongtech.tlqcn.client.impl.AutoClusterFailover;
@@ -21,14 +20,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.io.File;
-import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryMXBean;
 import java.text.MessageFormat;
-import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
-import java.time.ZonedDateTime;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -541,7 +537,16 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                 }
             }
 
-            double avgCostMs = sendCosts.stream().mapToLong(Long::longValue).average().orElse(0) / 1_000_000.0;
+            double avgCostMs = 0;
+            if (!sendCosts.isEmpty()) {
+                long sumNs = 0L;
+                for (Long cost : sendCosts) {
+                    if (cost != null) {
+                        sumNs += cost;
+                    }
+                }
+                avgCostMs = (double) sumNs / sendCosts.size() / 1_000_000.0;
+            }
             boolean nonBlockingPass = avgCostMs < 5.0;
             boolean receivePass = (receivedCount == onewayMsgCount);
             boolean pass = nonBlockingPass && receivePass;
@@ -602,31 +607,44 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         List<Consumer<Long>> consumers = new ArrayList<>();
         Map<String, AtomicInteger> countPerConsumer = new ConcurrentHashMap<>();
         AtomicInteger totalReceived = new AtomicInteger(0);
+        Map<String, Set<String>> keyToConsumersMap = new ConcurrentHashMap<>();
         Producer<Long> producer = null;
 
         try {
             for (int i = 0; i < consumerNum; i++) {
                 final String consumerName = subscriptionType + "_consumer_" + i;
                 countPerConsumer.put(consumerName, new AtomicInteger(0));
-                Consumer<Long> consumer = tlqcnClient.newConsumer(Schema.INT64)
-                        .topic(topic)
-                        .consumerName(consumerName)
-                        .subscriptionName(subName)
-                        .subscriptionType(subscriptionType)
-                        .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
-                        .messageListener((c, msg) -> {
-                            countPerConsumer.get(c.getConsumerName()).incrementAndGet();
-                            int curr = totalReceived.incrementAndGet();
-                            TestLogHelper.logReceive(log, FUNCTION_TEST, curr, count, c.getConsumerName(),
-                                    msg.getMessageId(), msg.getValue(),
-                                    "模式=" + subscriptionType + (msg.getKey() != null ? ", key=" + msg.getKey() : ""));
-                            try {
-                                c.acknowledge(msg);
-                            } catch (TlqcnClientException ignored) {
-                            }
-                        })
-                        .subscribe();
-                consumers.add(consumer);
+                try {
+                    Consumer<Long> consumer = tlqcnClient.newConsumer(Schema.INT64)
+                            .topic(topic)
+                            .consumerName(consumerName)
+                            .subscriptionName(subName)
+                            .subscriptionType(subscriptionType)
+                            .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                            .messageListener((c, msg) -> {
+                                countPerConsumer.get(c.getConsumerName()).incrementAndGet();
+                                int curr = totalReceived.incrementAndGet();
+                                if (msg.getKey() != null) {
+                                    keyToConsumersMap.computeIfAbsent(msg.getKey(), k -> ConcurrentHashMap.newKeySet())
+                                            .add(c.getConsumerName());
+                                }
+                                TestLogHelper.logReceive(log, FUNCTION_TEST, curr, count, c.getConsumerName(),
+                                        msg.getMessageId(), msg.getValue(),
+                                        "模式=" + subscriptionType + (msg.getKey() != null ? ", key=" + msg.getKey() : ""));
+                                try {
+                                    c.acknowledge(msg);
+                                } catch (TlqcnClientException ignored) {
+                                }
+                            })
+                            .subscribe();
+                    consumers.add(consumer);
+                } catch (Exception e) {
+                    if (subscriptionType == SubscriptionType.Exclusive && i > 0) {
+                        log.info(FUNCTION_TEST, "   [Exclusive 独占性预期] 备用消费者<{}>被排斥无法重复订阅: {}", consumerName, e.getMessage());
+                    } else {
+                        throw e;
+                    }
+                }
             }
 
             Thread.sleep(2000);
@@ -635,8 +653,11 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             for (long i = 0; i < count; i++) {
                 if (subscriptionType == SubscriptionType.Failover && i == count / 2 && consumers.size() > 1) {
                     Consumer<Long> primary = consumers.remove(0);
-                    primary.close();
-                    log.info(FUNCTION_TEST, "   [Failover切换] 模拟下线主消费者<{}>，备消费者接管...", primary.getConsumerName());
+                    try {
+                        primary.close();
+                    } catch (Exception ignored) {
+                    }
+                    log.info(FUNCTION_TEST, "   [Failover 故障切换] 模拟下线主消费者<{}>，备消费者接管...", primary.getConsumerName());
                 }
 
                 MessageId sendId;
@@ -657,7 +678,50 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             }
 
             log.info(FUNCTION_TEST, "   [{}] 消费分布统计: {}", subscriptionType, countPerConsumer);
-            return totalReceived.get() >= count;
+
+            boolean pass = false;
+            switch (subscriptionType) {
+                case Exclusive: {
+                    long activeConsumers = countPerConsumer.values().stream().filter(c -> c.get() > 0).count();
+                    pass = (activeConsumers == 1) && (totalReceived.get() >= count);
+                    log.info(FUNCTION_TEST, "   [Exclusive 独占性判定] 活跃消费节点数: {} (期望=1), 消息总量: {}/{}, 独占性断言: {}",
+                            activeConsumers, totalReceived.get(), count, pass);
+                    break;
+                }
+                case Shared: {
+                    long activeConsumers = countPerConsumer.values().stream().filter(c -> c.get() > 0).count();
+                    pass = (activeConsumers > 1 || consumerNum <= 1) && (totalReceived.get() >= count);
+                    log.info(FUNCTION_TEST, "   [Shared 负载共享判定] 参与消费节点数: {} (期望>1), 消息总量: {}/{}, 负载分担断言: {}",
+                            activeConsumers, totalReceived.get(), count, pass);
+                    break;
+                }
+                case Failover: {
+                    int primaryCount = countPerConsumer.getOrDefault(subscriptionType + "_consumer_0", new AtomicInteger(0)).get();
+                    int standbyCount = countPerConsumer.getOrDefault(subscriptionType + "_consumer_1", new AtomicInteger(0)).get();
+                    pass = (primaryCount > 0) && (standbyCount > 0) && (totalReceived.get() >= count);
+                    log.info(FUNCTION_TEST, "   [Failover 主备切换判定] 主节点消费: {}, 备节点接管消费: {}, 总计: {}/{}, 故障接管断言: {}",
+                            primaryCount, standbyCount, totalReceived.get(), count, pass);
+                    break;
+                }
+                case Key_Shared: {
+                    boolean ksKeySticky = !keyToConsumersMap.isEmpty();
+                    for (Map.Entry<String, Set<String>> entry : keyToConsumersMap.entrySet()) {
+                        if (entry.getValue().size() > 1) {
+                            ksKeySticky = false;
+                            log.error(FUNCTION_TEST, "   [Key_Shared 模式违背] key<{}> 被多个消费者交叉消费: {}", entry.getKey(), entry.getValue());
+                        }
+                    }
+                    pass = ksKeySticky && (totalReceived.get() >= count);
+                    log.info(FUNCTION_TEST, "   [Key_Shared 分区粘性判定] Key-消费者映射: {}, 路由粘性保序断言: {}, 消息总量: {}/{}",
+                            keyToConsumersMap, ksKeySticky, totalReceived.get(), count);
+                    break;
+                }
+                default: {
+                    pass = totalReceived.get() >= count;
+                    break;
+                }
+            }
+            return pass;
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "   [{}] 订阅测试异常: {}", subscriptionType, e.getMessage());
             return false;
@@ -813,6 +877,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         AtomicInteger consumedBeforeSeek = new AtomicInteger(0);
         AtomicInteger consumedAfterSeek = new AtomicInteger(0);
         AtomicBoolean seekTriggered = new AtomicBoolean(false);
+        List<Long> afterSeekValues = new CopyOnWriteArrayList<>();
 
         try {
             TestLogHelper.logStep(log, FUNCTION_TEST, 1, 4, "创建消费者并发送 " + seekTotal + " 条顺序消息...");
@@ -831,8 +896,9 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                                     msg.getMessageId(), msg.getValue(), null);
                         } else {
                             int curr = consumedAfterSeek.incrementAndGet();
+                            afterSeekValues.add(msg.getValue());
                             TestLogHelper.logReceive(log, FUNCTION_TEST, curr, finalExpectedAfterSeek, "回溯重投消费",
-                                    msg.getMessageId(), msg.getValue(), null);
+                                    msg.getMessageId(), msg.getValue(), "回溯位点序号=" + msg.getValue());
                         }
                         try {
                             c.acknowledge(msg);
@@ -850,7 +916,8 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     targetSeekId = send;
                 }
             }
-            log.info(FUNCTION_TEST, "{}条消息发送完成，目标回溯位点 MessageId<{}> (第{}条)", seekTotal, targetSeekId, seekIndex);
+            log.info(FUNCTION_TEST, "{}条消息发送完成，目标回溯位点 MessageId<{}> (第{}条, 内容={})",
+                    seekTotal, targetSeekId, seekIndex, seekIndex);
 
             TestLogHelper.logStep(log, FUNCTION_TEST, 2, 4, "等待首次消费完毕...");
             Thread.sleep(3000);
@@ -861,13 +928,26 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             tlqcnAdmin.topics().resetCursor(topic, "seek_sub", targetSeekId);
             log.info(FUNCTION_TEST, "游标成功重置至 MessageId<{}>", targetSeekId);
 
-            TestLogHelper.logStep(log, FUNCTION_TEST, 4, 4, "验证游标重置后是否重新投递后续消息...");
+            TestLogHelper.logStep(log, FUNCTION_TEST, 4, 4, "验证游标重置后是否重新投递后续消息并核验位点精准度...");
             Thread.sleep(3000);
 
             long duration = System.currentTimeMillis() - start;
-            boolean pass = consumedBeforeSeek.get() >= seekTotal && consumedAfterSeek.get() >= expectedAfterSeek;
-            String summary = String.format("消息回溯验证%s: 重置前消费=%d, 回溯重投消费=%d",
-                    pass ? "通过" : "未达预期", consumedBeforeSeek.get(), consumedAfterSeek.get());
+            Long firstAfterSeekVal = afterSeekValues.isEmpty() ? null : afterSeekValues.get(0);
+            boolean valueMatches = (firstAfterSeekVal != null && (firstAfterSeekVal == (long) seekIndex || firstAfterSeekVal == (long) seekIndex + 1));
+            boolean seqMonotonic = true;
+            for (int i = 1; i < afterSeekValues.size(); i++) {
+                if (afterSeekValues.get(i) <= afterSeekValues.get(i - 1)) {
+                    seqMonotonic = false;
+                    break;
+                }
+            }
+            log.info(FUNCTION_TEST, "   [回溯位点闭环核验] 目标基准位点值: {}, 回溯首条实际值: {}, 实际接收序列: {}, 严格单调保序: {}",
+                    seekIndex, firstAfterSeekVal, afterSeekValues, seqMonotonic);
+
+            boolean countPass = consumedBeforeSeek.get() >= seekTotal && consumedAfterSeek.get() >= expectedAfterSeek;
+            boolean pass = countPass && valueMatches && seqMonotonic;
+            String summary = String.format("消息回溯验证%s: 重置前消费=%d, 回溯重投消费=%d, 首条位点值=%s(期望=%d), 序列保序=%s",
+                    pass ? "通过" : "未达预期", consumedBeforeSeek.get(), consumedAfterSeek.get(), firstAfterSeekVal, seekIndex, seqMonotonic);
 
             TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.18", "消息回溯-指定MessageId回溯", pass, summary,
                     "耗时: " + duration + "ms");
@@ -1048,10 +1128,10 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             }
 
             long duration = System.currentTimeMillis() - start;
-            String summary = pass
+            String summary = (expiredMsg == null)
                     ? String.format("消息TTL验证通过: 消息在超过生存期(%d秒)后已被 Broker 自动淘汰，以相同订阅<%s>未消费到任何消息", currentTtlSec, subName)
                     : String.format("消息TTL验证异常: 超过 TTL(%d秒)后使用相同订阅<%s>仍消费到消息: %s", currentTtlSec, subName,
-                            expiredMsg.getValue());
+                            expiredMsg != null ? expiredMsg.getValue() : "null");
 
             TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.23", "消息生命周期-TTL生存时间", pass, summary,
                     "耗时: " + duration + "ms");
@@ -1320,13 +1400,23 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         int countPerLevel = getParamInt("countPerLevel", 2);
         int[] delayLevelsSec;
         try {
-            delayLevelsSec = Arrays.stream(delaysStr.split(","))
-                    .map(String::trim)
-                    .filter(s -> !s.isEmpty())
-                    .mapToInt(Integer::parseInt)
-                    .toArray();
-            if (delayLevelsSec.length == 0)
+            List<Integer> parsedList = new ArrayList<>();
+            for (String s : delaysStr.split(",")) {
+                if (s != null) {
+                    String trimmed = s.trim();
+                    if (!trimmed.isEmpty()) {
+                        parsedList.add(Integer.parseInt(trimmed));
+                    }
+                }
+            }
+            if (parsedList.isEmpty()) {
                 delayLevelsSec = new int[] { 3, 6, 9 };
+            } else {
+                delayLevelsSec = new int[parsedList.size()];
+                for (int i = 0; i < parsedList.size(); i++) {
+                    delayLevelsSec[i] = parsedList.get(i);
+                }
+            }
         } catch (Exception e) {
             delayLevelsSec = new int[] { 3, 6, 9 };
         }
@@ -1884,81 +1974,223 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         refreshParams();
         long start = System.currentTimeMillis();
         int sendCount = getParamInt("msgNum", 5);
+
+        String configuredPrimary = null;
+        String configuredSecondary = null;
+        if (tlqcnProperties.getClient() != null && tlqcnProperties.getClient().getFailoverConfig() != null) {
+            configuredPrimary = tlqcnProperties.getClient().getFailoverConfig().getPrimaryUrl();
+            configuredSecondary = tlqcnProperties.getClient().getFailoverConfig().getSecondaryUrl();
+        }
+        String primaryUrl = getParamString("primary", configuredPrimary != null ? configuredPrimary : serviceUrl);
+        if (primaryUrl != null && primaryUrl.startsWith("lqcn://")) {
+            primaryUrl = "t" + primaryUrl;
+        }
+        String secondaryUrl = getParamString("secondary", configuredSecondary);
+        if (secondaryUrl != null && secondaryUrl.startsWith("lqcn://")) {
+            secondaryUrl = "t" + secondaryUrl;
+        }
+
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("topic", topic);
         params.put("msgNum", sendCount);
-        if (tlqcnProperties.getClient() != null && tlqcnProperties.getClient().getFailoverConfig() != null) {
-            params.put("primary", tlqcnProperties.getClient().getFailoverConfig().getPrimaryUrl());
-            params.put("secondary", tlqcnProperties.getClient().getFailoverConfig().getSecondaryUrl());
-        }
+        params.put("primary", primaryUrl);
+        params.put("secondary", secondaryUrl);
         TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.24", "容灾切换-主备集群Failover", "failoverTest", params);
 
+        Producer<Long> primaryProducer = null;
+        Consumer<Long> primaryConsumer = null;
+        Producer<Long> secondaryProducer = null;
+        Consumer<Long> secondaryConsumer = null;
+        TlqcnClient failoverClient = null;
+        ServiceUrlProvider failover = null;
+
         try {
-            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "构建主备集群 AutoClusterFailover 故障感知提供者...");
-            if (tlqcnProperties.getClient() == null || tlqcnProperties.getClient().getFailoverConfig() == null) {
-                log.warn(FUNCTION_TEST, "未配置 failoverConfig，跳过容灾测试");
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 4, "构建主备集群 AutoClusterFailover 故障感知提供者并探活主备节点...");
+            if (primaryUrl == null || primaryUrl.isBlank()) {
+                log.warn(FUNCTION_TEST, "未配置 primaryUrl，跳过容灾测试");
                 TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.24", "容灾切换-主备集群Failover", false,
-                        "未配置failover-config", null);
+                        "未配置primary-url", null);
                 return;
             }
 
-            ServiceUrlProvider failover = AutoClusterFailover.builder()
-                    .primary(tlqcnProperties.getClient().getFailoverConfig().getPrimaryUrl())
-                    .secondary(List.of(tlqcnProperties.getClient().getFailoverConfig().getSecondaryUrl()))
-                    .failoverDelay(10, TimeUnit.SECONDS)
-                    .switchBackDelay(30, TimeUnit.SECONDS)
+            boolean primaryAlive = testSocketConnect(primaryUrl);
+            boolean secondaryAlive = (secondaryUrl != null && !secondaryUrl.isBlank()) && testSocketConnect(secondaryUrl);
+            log.info(FUNCTION_TEST, "主集群<{}>探活状态: {}, 备集群<{}>探活状态: {}",
+                    primaryUrl, primaryAlive ? "正常在线" : "连接失败",
+                    secondaryUrl, secondaryAlive ? "正常在线" : "不可达/未配置");
+
+            if (!primaryAlive) {
+                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.24", "容灾切换-主备集群Failover", false,
+                        "主集群不可达: " + primaryUrl, null);
+                return;
+            }
+
+            List<String> secondaries = (secondaryUrl != null && !secondaryUrl.isBlank()) ? List.of(secondaryUrl) : Collections.emptyList();
+            failover = AutoClusterFailover.builder()
+                    .primary(primaryUrl)
+                    .secondary(secondaries)
+                    .failoverDelay(5, TimeUnit.SECONDS)
+                    .switchBackDelay(15, TimeUnit.SECONDS)
                     .checkInterval(1000, TimeUnit.MILLISECONDS)
                     .build();
 
-            TlqcnClient client = TlqcnClient.builder().serviceUrlProvider(failover).build();
-            failover.initialize(client);
+            failoverClient = TlqcnClient.builder().serviceUrlProvider(failover).build();
+            failover.initialize(failoverClient);
+            log.info(FUNCTION_TEST, "AutoClusterFailover 初始化成功，当前初始活跃集群: {}", failover.getServiceUrl());
 
-            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "建立主备容灾消费者与生产者...");
+            // 阶段 2: 主集群基准收发验证
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 4, "阶段1: 主集群通信基准验证 (发送 " + sendCount + " 条)...");
             clearAndCreateTopic(topic);
-            AtomicInteger received = new AtomicInteger(0);
+            AtomicInteger primaryReceived = new AtomicInteger(0);
 
-            Consumer<Long> consumer = client.newConsumer(Schema.INT64)
+            primaryConsumer = failoverClient.newConsumer(Schema.INT64)
                     .topic(topic)
                     .subscriptionType(SubscriptionType.Shared)
                     .subscriptionName("failoverSub")
                     .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                     .messageListener((c, msg) -> {
-                        int curr = received.incrementAndGet();
-                        TestLogHelper.logReceive(log, FUNCTION_TEST, curr, sendCount, "failoverSub",
-                                msg.getMessageId(), msg.getValue(),
-                                "producer=" + msg.getProducerName() + ", replicatedFrom=" + msg.getReplicatedFrom());
+                        int curr = primaryReceived.incrementAndGet();
+                        TestLogHelper.logReceive(log, FUNCTION_TEST, curr, sendCount, "Primary_failoverSub",
+                                msg.getMessageId(), msg.getValue(), "主集群接收确认");
                         try {
                             c.acknowledge(msg);
                         } catch (TlqcnClientException ignored) {
                         }
                     })
-                    .replicateSubscriptionState(true)
                     .subscribe();
 
-            Producer<Long> producer = client.newProducer(Schema.INT64).topic(topic).create();
-            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "发送并验证容灾链路收发连通性...");
-            // todo 延长发送时间 去关闭主集群的broker 看效果
+            primaryProducer = failoverClient.newProducer(Schema.INT64).topic(topic).create();
             for (long i = 0; i < sendCount; i++) {
-                MessageId mid = producer.send(i);
-                TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, sendCount, mid, i, "容灾集群发送");
+                MessageId mid = primaryProducer.send(i);
+                TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, sendCount, mid, i, "主集群发送");
             }
 
-            Thread.sleep(3000);
+            long deadline = System.currentTimeMillis() + 8000;
+            while (primaryReceived.get() < sendCount && System.currentTimeMillis() < deadline) {
+                Thread.sleep(200);
+            }
+            boolean primaryPass = primaryReceived.get() == sendCount;
+            log.info(FUNCTION_TEST, "主集群阶段收发验证: 发送={}, 接收={}, 判定={}", sendCount, primaryReceived.get(), primaryPass);
+
+            // 阶段 3: 容灾故障切换演练
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 4, "阶段2: 容灾故障切换演练 (切换至备集群验证)...");
+            boolean secondaryPass = false;
+            boolean failoverSwitchPass = false;
+
+            if (secondaryAlive) {
+                log.info(FUNCTION_TEST, "   [触发Failover] 执行 AutoClusterFailover 故障切换至备集群<{}>...", secondaryUrl);
+                switchFailoverServiceUrl(failover, secondaryUrl);
+                String activeAfterSwitch = failover.getServiceUrl();
+                failoverSwitchPass = Objects.equals(secondaryUrl, activeAfterSwitch);
+                log.info(FUNCTION_TEST, "   [切换确认] 活跃集群已变更为: {}, 切换成功={}", activeAfterSwitch, failoverSwitchPass);
+
+                AtomicInteger secondaryReceived = new AtomicInteger(0);
+                String failoverTopic = topic + "_failover_sec";
+                try {
+                    secondaryConsumer = failoverClient.newConsumer(Schema.INT64)
+                            .topic(failoverTopic)
+                            .subscriptionType(SubscriptionType.Shared)
+                            .subscriptionName("failoverSecSub")
+                            .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                            .messageListener((c, msg) -> {
+                                int curr = secondaryReceived.incrementAndGet();
+                                TestLogHelper.logReceive(log, FUNCTION_TEST, curr, sendCount, "Secondary_failoverSub",
+                                        msg.getMessageId(), msg.getValue(), "备集群接管后接收确认");
+                                try {
+                                    c.acknowledge(msg);
+                                } catch (TlqcnClientException ignored) {
+                                }
+                            })
+                            .subscribe();
+
+                    secondaryProducer = failoverClient.newProducer(Schema.INT64).topic(failoverTopic).create();
+                    for (long i = 0; i < sendCount; i++) {
+                        MessageId mid = secondaryProducer.send(100L + i);
+                        TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, sendCount, mid, 100L + i, "备集群故障接管发送");
+                    }
+
+                    long secDeadline = System.currentTimeMillis() + 8000;
+                    while (secondaryReceived.get() < sendCount && System.currentTimeMillis() < secDeadline) {
+                        Thread.sleep(200);
+                    }
+                    secondaryPass = secondaryReceived.get() == sendCount;
+                    log.info(FUNCTION_TEST, "备集群故障接管收发验证: 发送={}, 接收={}, 判定={}",
+                            sendCount, secondaryReceived.get(), secondaryPass);
+                } catch (Exception secEx) {
+                    log.error(FUNCTION_TEST, "备集群接管通信异常: {}", secEx.getMessage());
+                }
+
+                // 阶段 4: 容灾恢复切回主集群
+                TestLogHelper.logStep(log, FUNCTION_TEST, 4, 4, "阶段3: 容灾恢复演练 (切回主集群)...");
+                switchFailoverServiceUrl(failover, primaryUrl);
+                log.info(FUNCTION_TEST, "   [恢复切回] 已切回主集群，当前活跃集群: {}", failover.getServiceUrl());
+            } else {
+                TestLogHelper.logStep(log, FUNCTION_TEST, 4, 4, "阶段3: 备集群离线/未配置，无法完成跨节点故障转移演练...");
+                log.warn(FUNCTION_TEST, "备集群<{}>不可达，未能完成跨集群切换通信", secondaryUrl);
+            }
+
             long duration = System.currentTimeMillis() - start;
-            boolean pass = received.get() >= sendCount;
-            String summary = String.format("容灾集群通信验证%s: 发送=%d, 接收=%d", pass ? "通过" : "未达预期", sendCount, received.get());
+            boolean pass = primaryPass && (secondaryAlive ? (failoverSwitchPass && secondaryPass) : false);
+            String summary;
+            if (secondaryAlive) {
+                summary = String.format("主备容灾切换验证%s: 主节点收发=%d/%d, 备节点接管收发=%d/%d, 故障转移判定=%s",
+                        pass ? "通过" : "未达预期", primaryReceived.get(), sendCount,
+                        secondaryPass ? sendCount : 0, sendCount, pass ? "成功" : "失败");
+            } else {
+                summary = String.format("主备容灾切换验证未达预期: 主集群基准收发正常(%d/%d)，但备集群<%s>离线不可达，无法完成故障切换演练",
+                        primaryReceived.get(), sendCount, secondaryUrl);
+            }
 
             TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.24", "容灾切换-主备集群Failover", pass, summary,
                     "耗时: " + duration + "ms");
             TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.24", "容灾切换-主备集群Failover", pass, duration);
-
-            TestLogHelper.safeClose(producer, "FailoverProducer", log, FUNCTION_TEST);
-            TestLogHelper.safeClose(consumer, "FailoverConsumer", log, FUNCTION_TEST);
-            TestLogHelper.safeClose(client, "FailoverClient", log, FUNCTION_TEST);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "容灾测试异常", e);
             TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.24", "容灾切换-主备集群Failover", false,
                     "执行异常: " + e.getMessage(), null);
+        } finally {
+            TestLogHelper.safeClose(primaryProducer, "PrimaryProducer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(primaryConsumer, "PrimaryConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(secondaryProducer, "SecondaryProducer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(secondaryConsumer, "SecondaryConsumer", log, FUNCTION_TEST);
+            TestLogHelper.safeClose(failoverClient, "FailoverClient", log, FUNCTION_TEST);
+            if (failover != null) {
+                try {
+                    failover.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private void switchFailoverServiceUrl(ServiceUrlProvider provider, String targetUrl) {
+        if (provider == null || targetUrl == null) {
+            return;
+        }
+        try {
+            java.lang.reflect.Method method = provider.getClass().getMethod("setCurrentTlqcnServiceUrl", String.class);
+            method.invoke(provider, targetUrl);
+        } catch (Exception e) {
+            log.warn(FUNCTION_TEST, "动态切换容灾服务地址提示: {}", e.getMessage());
+        }
+    }
+
+    private boolean testSocketConnect(String serviceUrl) {
+        if (serviceUrl == null || serviceUrl.isBlank())
+            return false;
+        try {
+            String clean = serviceUrl.replaceAll("^[a-zA-Z0-9+_.-]+://", "");
+            String[] parts = clean.split("/")[0].split(",");
+            String target = parts[0].trim();
+            String[] hostPort = target.split(":");
+            String host = hostPort[0].trim();
+            int port = hostPort.length > 1 ? Integer.parseInt(hostPort[1].trim()) : 6650;
+            try (java.net.Socket socket = new java.net.Socket()) {
+                socket.connect(new java.net.InetSocketAddress(host, port), 2000);
+                return true;
+            }
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -2097,7 +2329,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             boolean pass = (receivedMsg == null);
             String summary = pass
                     ? "事务回滚验证通过: 事务Abort后半消息被彻底丢弃，消费端未收到任何消息"
-                    : "事务回滚验证失败: 消费端意外收到了已回滚的消息: " + receivedMsg.getValue();
+                    : "事务回滚验证失败: 消费端意外收到了已回滚的消息: " + (receivedMsg != null ? receivedMsg.getValue() : "null");
 
             TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.12", "事务消息-事务回滚Abort", pass, summary,
                     "耗时: " + duration + "ms");

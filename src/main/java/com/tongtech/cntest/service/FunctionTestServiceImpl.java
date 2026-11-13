@@ -759,25 +759,34 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "构建 Tag 与 SQL92 条件过滤器...");
             String tag1 = "tag1";
             String tag2 = "tag2";
-            Map<String, String> tagFilterProperties = new HashMap<>();
-            tagFilterProperties.put(tag1, "123");
-            tagFilterProperties.put(tag2, "321");
-            tagFilter = filterSubscribe("tag_filter", tagFilterProperties, tagMatchCount, 4);
-
-            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "tag_filter: tag1='123'or tag2='321'");
-
-            Map<String, String> sql92FilterProperties = new HashMap<>();
-            sql92FilterProperties.put("TLQ_CN_SQL92_FILTER_EXPRESSION", sqlExpr);
-            sql92Filter = filterSubscribe("sql92_filter", sql92FilterProperties, sql92MatchCount, 4);
-
-            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "sql92_filter: " + sqlExpr);
-
-            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "循环发送带属性的多样化消息 (共 " + filterCount + " 条)...");
-            producer = createProducer(topic, Schema.STRING);
             List<String> list = Lists.newArrayList("123", "234", "345", "543", "321");
 
             int expectedTagMatches = 0;
             int expectedSqlMatches = 0;
+            for (int i = 0; i < filterCount; i++) {
+                int first = i % 5;
+                int next = (i + 1) % 5;
+                String v1 = list.get(first);
+                String v2 = list.get(next);
+                if ("123".equals(v1) || "321".equals(v2))
+                    expectedTagMatches++;
+                if ("123".equals(v1) || "345".equals(v1))
+                    expectedSqlMatches++;
+            }
+
+            Map<String, String> tagFilterProperties = new HashMap<>();
+            tagFilterProperties.put(tag1, "123");
+            tagFilterProperties.put(tag2, "321");
+            tagFilter = filterSubscribe("tag_filter", tagFilterProperties, tagMatchCount, expectedTagMatches);
+            log.info(FUNCTION_TEST, "   [Tag过滤器订阅] tag1='123' or tag2='321', 期望匹配={}条", expectedTagMatches);
+
+            Map<String, String> sql92FilterProperties = new HashMap<>();
+            sql92FilterProperties.put("TLQ_CN_SQL92_FILTER_EXPRESSION", sqlExpr);
+            sql92Filter = filterSubscribe("sql92_filter", sql92FilterProperties, sql92MatchCount, expectedSqlMatches);
+            log.info(FUNCTION_TEST, "   [SQL92过滤器订阅] {}, 期望匹配={}条", sqlExpr, expectedSqlMatches);
+
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "循环发送带属性的多样化消息 (共 " + filterCount + " 条)...");
+            producer = createProducer(topic, Schema.STRING);
 
             for (int i = 0; i < filterCount; i++) {
                 int first = i % 5;
@@ -785,11 +794,6 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                 String v1 = list.get(first);
                 String v2 = list.get(next);
                 String message = MessageFormat.format("tag1<{0}> : tag2 <{1}>", v1, v2);
-
-                if ("123".equals(v1) || "321".equals(v2))
-                    expectedTagMatches++;
-                if ("123".equals(v1) || "345".equals(v1))
-                    expectedSqlMatches++;
 
                 MessageId sendId = producer.newMessage()
                         .value(message)
@@ -1276,7 +1280,9 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             MessageId msgId = producer.send(messageBody);
             TestLogHelper.logSend(log, FUNCTION_TEST, 1, 1, msgId, messageBody, "重试源消息发送");
 
-            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "模拟前 2 次业务失败，第 3 次成功 ACK...");
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3,
+                    String.format("模拟前 %d 次业务失败 (NACK 重投)，第 %d 次成功 ACK 签收...",
+                            Math.max(1, targetSuccessAttempt - 1), targetSuccessAttempt));
             int currentAttempt = 0;
             boolean success = false;
 

@@ -2717,21 +2717,26 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     .sendTimeout(5, TimeUnit.SECONDS)
                     .create();
 
-            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 4, "阶段1: 发送合规消息 (512字节)，断言成功投递...");
-            byte[] okPayload = new byte[maxMessageSize / 2];
+            int okSize = Math.max(1, maxMessageSize / 2);
+            int overSize = maxMessageSize + 1;
+
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 4,
+                    String.format("阶段1: 发送合规消息 (%d 字节，阈值 %d 字节)，断言成功投递...", okSize, maxMessageSize));
+            byte[] okPayload = new byte[okSize];
             MessageId okId = producer.send(okPayload);
             boolean phase1Pass = (okId != null);
-            TestLogHelper.logSend(log, FUNCTION_TEST, 1, 3, okId, "合规消息(512B)", "阶段1-合规发送成功");
+            TestLogHelper.logSend(log, FUNCTION_TEST, 1, 3, okId, "合规消息(" + okSize + "B)", "阶段1-合规发送成功");
 
-            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 4, "阶段2: 发送超限消息 (1025字节)，断言被拦截拒绝抛出异常...");
-            byte[] overPayload = new byte[maxMessageSize + 1];
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 4,
+                    String.format("阶段2: 发送超限消息 (%d 字节，阈值 %d 字节)，断言被拦截拒绝抛出异常...", overSize, maxMessageSize));
+            byte[] overPayload = new byte[overSize];
             boolean phase2Pass = false;
             try {
                 MessageId rejectedId = producer.send(overPayload);
                 log.error(FUNCTION_TEST, "   超限消息未被拒绝（异常）！msgId<{}>", rejectedId);
             } catch (TlqcnClientException e) {
                 phase2Pass = true;
-                log.info(FUNCTION_TEST, "   [超限拦截取证] 超限消息(1025B)已按预期被服务端拦截拒绝: {}", e.getMessage());
+                log.info(FUNCTION_TEST, "   [超限拦截取证] 超限消息({}B)已按预期被服务端拦截拒绝: {}", overSize, e.getMessage());
             }
 
             TestLogHelper.logStep(log, FUNCTION_TEST, 4, 4, "阶段3: 拒绝后再次发送合规消息，断言客户端与服务端连接未污染...");
@@ -2742,8 +2747,8 @@ public class FunctionTestServiceImpl implements FunctionTestService {
 
             long duration = System.currentTimeMillis() - start;
             boolean pass = phase1Pass && phase2Pass && phase3Pass;
-            String summary = String.format("消息超长拒绝验证%s: 合规发送=%s, 超限拦截=%s, 异常恢复=%s",
-                    pass ? "通过" : "未达预期", phase1Pass, phase2Pass, phase3Pass);
+            String summary = String.format("消息超长拒绝验证%s (阈值=%dB): 合规发送(%dB)=%s, 超限拦截(%dB)=%s, 异常恢复(64B)=%s",
+                    pass ? "通过" : "未达预期", maxMessageSize, okSize, phase1Pass, overSize, phase2Pass, phase3Pass);
 
             TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.28", "消息超长拒绝-阈值防护", pass, summary,
                     "耗时: " + duration + "ms");

@@ -1,10 +1,7 @@
 package com.tongtech.cntest.service;
 
-import com.tongtech.tlqcn.client.admin.TlqcnAdmin;
 import com.tongtech.tlqcn.client.api.*;
 import com.tongtech.tlqcn.client.api.transaction.Transaction;
-import com.tongtech.tlqcn.shade.io.netty.channel.DefaultEventLoop;
-import com.tongtech.tlqcn.shade.io.netty.channel.EventLoop;
 import com.tongtech.cntest.config.TlqcnProperties;
 import com.tongtech.cntest.service.api.PerfTestService;
 import com.tongtech.cntest.utils.PaddingDecimalFormat;
@@ -16,6 +13,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -67,15 +65,13 @@ public class PerfTestServiceImpl implements PerfTestService {
 
     private final ExecutorService perfTestExecutorService;
     private final TlqcnClient tlqcnClient;
-    private final TlqcnAdmin tlqcnAdmin;
     private final TlqcnProperties tlqcnProperties;
 
     @Autowired
-    public PerfTestServiceImpl(TlqcnClient tlqcnClient, TlqcnAdmin tlqcnAdmin,
+    public PerfTestServiceImpl(TlqcnClient tlqcnClient,
                                ExecutorService perfTestExecutorService,
                                TlqcnProperties tlqcnProperties) {
         this.tlqcnClient = tlqcnClient;
-        this.tlqcnAdmin = tlqcnAdmin;
         this.perfTestExecutorService = perfTestExecutorService;
         this.tlqcnProperties = tlqcnProperties;
         refreshParams();
@@ -137,7 +133,13 @@ public class PerfTestServiceImpl implements PerfTestService {
                 String rtInfo = "";
                 if (!latList.isEmpty()) {
                     Collections.sort(latList);
-                    double avgMs = latList.stream().mapToLong(Long::longValue).average().orElse(0) / 1_000_000.0;
+                    long totalNs = 0L;
+                    for (Long lat : latList) {
+                        if (lat != null) {
+                            totalNs += lat;
+                        }
+                    }
+                    double avgMs = (double) totalNs / latList.size() / 1_000_000.0;
                     int p99Idx = (int) Math.min(latList.size() - 1, Math.ceil(latList.size() * 0.99) - 1);
                     double p99Ms = latList.get(Math.max(0, p99Idx)) / 1_000_000.0;
                     rtInfo = String.format(" --- Avg RT: %.2f ms --- P99 RT: %.2f ms", avgMs, p99Ms);
@@ -271,8 +273,7 @@ public class PerfTestServiceImpl implements PerfTestService {
 
         if (consumeAfterSend) {
             TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 2, 3, "先生产后消费模式: 计划先生产 " + (testTime / 2000) + " 秒后提交消费线程...");
-            EventLoop eventLoop = new DefaultEventLoop();
-            eventLoop.schedule(() -> {
+            CompletableFuture.runAsync(() -> {
                 isStop.set(true);
                 try {
                     Thread.sleep(Math.min(caseInterval, 2000));
@@ -281,7 +282,7 @@ public class PerfTestServiceImpl implements PerfTestService {
                 for (int i = 0; i < consumerNum; i++) {
                     perfTestExecutorService.execute(() -> startConsume(syncAck));
                 }
-            }, testTime / 2, TimeUnit.MILLISECONDS);
+            }, CompletableFuture.delayedExecutor(testTime / 2, TimeUnit.MILLISECONDS, perfTestExecutorService));
         } else {
             TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 2, 3, "并发生产与消费运行中 (计划时长 " + (testTime / 1000) + " 秒)...");
             for (int i = 0; i < consumerNum; i++) {
@@ -358,8 +359,7 @@ public class PerfTestServiceImpl implements PerfTestService {
 
         if (consumeAfterSend) {
             TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 2, 3, "先生产后消费模式: 计划先生产 " + (testTime / 2000) + " 秒后启动消费...");
-            EventLoop eventLoop = new DefaultEventLoop();
-            eventLoop.schedule(() -> {
+            CompletableFuture.runAsync(() -> {
                 isStop.set(true);
                 try {
                     Thread.sleep(Math.min(caseInterval, 2000));
@@ -368,7 +368,7 @@ public class PerfTestServiceImpl implements PerfTestService {
                 for (int i = 0; i < consumerNum; i++) {
                     perfTestExecutorService.execute(() -> startConsume(syncAck));
                 }
-            }, testTime / 2, TimeUnit.MILLISECONDS);
+            }, CompletableFuture.delayedExecutor(testTime / 2, TimeUnit.MILLISECONDS, perfTestExecutorService));
         } else {
             TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 2, 3, "并发异步生产与消费运行中 (计划时长 " + (testTime / 1000) + " 秒)...");
             for (int i = 0; i < consumerNum; i++) {
@@ -583,8 +583,7 @@ public class PerfTestServiceImpl implements PerfTestService {
 
         if (consumeAfterSend) {
             TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 2, 3, "先生产后消费模式: 计划先生产 " + (testTime / 2000) + " 秒后启动消费...");
-            EventLoop eventLoop = new DefaultEventLoop();
-            eventLoop.schedule(() -> {
+            CompletableFuture.runAsync(() -> {
                 isStop.set(true);
                 try {
                     Thread.sleep(Math.min(caseInterval, 2000));
@@ -593,7 +592,7 @@ public class PerfTestServiceImpl implements PerfTestService {
                 for (int i = 0; i < consumerNum; i++) {
                     perfTestExecutorService.execute(() -> startConsume(syncAck));
                 }
-            }, testTime / 2, TimeUnit.MILLISECONDS);
+            }, CompletableFuture.delayedExecutor(testTime / 2, TimeUnit.MILLISECONDS, perfTestExecutorService));
         } else {
             TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 2, 3, "并发事务生产与消费运行中 (计划时长 " + (testTime / 1000) + " 秒)...");
             for (int i = 0; i < consumerNum; i++) {

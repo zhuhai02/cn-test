@@ -153,6 +153,38 @@ public class PerfTestServiceImpl implements PerfTestService {
     }
 
     /**
+     * 将用例开始横幅与配置信息同时记录至生产与消费专属日志文件
+     */
+    private void logPerfCaseStart(String caseCode, String caseName, String methodName, Map<String, Object> params) {
+        TestLogHelper.logCaseStart(producerLog, PERF_PRODUCER_TEST, caseCode, caseName, methodName, params);
+        TestLogHelper.logCaseStart(consumerLog, PERF_CONSUMER_TEST, caseCode, caseName, methodName, params);
+    }
+
+    /**
+     * 将执行步骤说明同时记录至生产与消费专属日志文件
+     */
+    private void logPerfStep(int stepIndex, int totalSteps, String stepDesc) {
+        TestLogHelper.logStep(producerLog, PERF_PRODUCER_TEST, stepIndex, totalSteps, stepDesc);
+        TestLogHelper.logStep(consumerLog, PERF_CONSUMER_TEST, stepIndex, totalSteps, stepDesc);
+    }
+
+    /**
+     * 将用例判定结果同时记录至生产与消费专属日志文件
+     */
+    private void logPerfVerdict(String caseCode, String caseName, boolean pass, String summary, String detail) {
+        TestLogHelper.logVerdict(producerLog, PERF_PRODUCER_TEST, caseCode, caseName, pass, summary, detail);
+        TestLogHelper.logVerdict(consumerLog, PERF_CONSUMER_TEST, caseCode, caseName, pass, summary, detail);
+    }
+
+    /**
+     * 将用例结束横幅同时记录至生产与消费专属日志文件
+     */
+    private void logPerfCaseEnd(String caseCode, String caseName, boolean pass, long durationMs) {
+        TestLogHelper.logCaseEnd(producerLog, PERF_PRODUCER_TEST, caseCode, caseName, pass, durationMs);
+        TestLogHelper.logCaseEnd(consumerLog, PERF_CONSUMER_TEST, caseCode, caseName, pass, durationMs);
+    }
+
+    /**
      * 统一客户端构建逻辑（携带认证 Token 与 IO/Listener 线程池参数）
      */
     private TlqcnClient buildClient(String url, boolean enableTransaction) throws TlqcnClientException {
@@ -241,7 +273,7 @@ public class PerfTestServiceImpl implements PerfTestService {
             } catch (TlqcnClientException e) {
                 if (e instanceof TlqcnClientException.AlreadyClosedException
                         || (e.getMessage() != null && e.getMessage().contains("already closed"))) {
-                    log.warn("检测到 TlqcnClient 已被关闭，尝试重新构建并重试创建 Producer...");
+                    producerLog.warn(PERF_PRODUCER_TEST, "检测到 TlqcnClient 已被关闭，尝试重新构建并重试创建 Producer...");
                     rebuildTlqcnClient(this.serviceUrl);
                     client = getTlqcnClient();
                     if (client == null) {
@@ -259,7 +291,7 @@ public class PerfTestServiceImpl implements PerfTestService {
                 throw e;
             }
         } catch (TlqcnClientException e) {
-            log.error("创建 Producer 异常, topic: {}", topic, e);
+            producerLog.error(PERF_PRODUCER_TEST, "创建 Producer 异常, topic: {}", topic, e);
         }
         return null;
     }
@@ -285,7 +317,7 @@ public class PerfTestServiceImpl implements PerfTestService {
                             consumer1.acknowledge(msg);
                             consumerNumCount.incrementAndGet();
                         } catch (TlqcnClientException e) {
-                            log.error("ack error", e);
+                            consumerLog.error(PERF_CONSUMER_TEST, "ack error", e);
                         }
                     } else {
                         consumer1.acknowledgeAsync(msg);
@@ -299,7 +331,7 @@ public class PerfTestServiceImpl implements PerfTestService {
         try {
             TlqcnClient client = getTlqcnClient();
             if (client == null) {
-                log.error("TlqcnClient 为空，无法创建 Consumer");
+                consumerLog.error(PERF_CONSUMER_TEST, "TlqcnClient 为空，无法创建 Consumer");
                 return null;
             }
             try {
@@ -307,7 +339,7 @@ public class PerfTestServiceImpl implements PerfTestService {
             } catch (TlqcnClientException e) {
                 if (e instanceof TlqcnClientException.AlreadyClosedException
                         || (e.getMessage() != null && e.getMessage().contains("already closed"))) {
-                    log.warn("检测到 TlqcnClient 已被关闭，尝试重新构建并重试创建 Consumer...");
+                    consumerLog.warn(PERF_CONSUMER_TEST, "检测到 TlqcnClient 已被关闭，尝试重新构建并重试创建 Consumer...");
                     rebuildTlqcnClient(this.serviceUrl);
                     client = getTlqcnClient();
                     if (client == null) {
@@ -318,7 +350,7 @@ public class PerfTestServiceImpl implements PerfTestService {
                 throw e;
             }
         } catch (TlqcnClientException e) {
-            log.error("创建 Consumer 异常, topic: {}", topic, e);
+            consumerLog.error(PERF_CONSUMER_TEST, "创建 Consumer 异常, topic: {}", topic, e);
         }
         return null;
     }
@@ -340,7 +372,7 @@ public class PerfTestServiceImpl implements PerfTestService {
                 try {
                     c.close();
                 } catch (Exception e) {
-                    log.error("关闭 Consumer 异常", e);
+                    consumerLog.error(PERF_CONSUMER_TEST, "关闭 Consumer 异常", e);
                 }
             }
             consumers.clear();
@@ -353,7 +385,7 @@ public class PerfTestServiceImpl implements PerfTestService {
                 try {
                     p.close();
                 } catch (Exception e) {
-                    log.warn("关闭 Producer 异常: {}", e.getMessage());
+                    producerLog.warn(PERF_PRODUCER_TEST, "关闭 Producer 异常: {}", e.getMessage());
                 }
             }
             producers.clear();
@@ -365,11 +397,12 @@ public class PerfTestServiceImpl implements PerfTestService {
             for (Producer<byte[]> p : producers) {
                 try {
                     p.flush();
-                } catch (Exception ignored) {}
+                } catch (Exception ignored) {
+                }
                 try {
                     p.close();
                 } catch (Exception e) {
-                    log.warn("关闭异步 Producer 异常: {}", e.getMessage());
+                    producerLog.warn(PERF_PRODUCER_TEST, "关闭异步 Producer 异常: {}", e.getMessage());
                 }
             }
             producers.clear();
@@ -382,7 +415,7 @@ public class PerfTestServiceImpl implements PerfTestService {
                 try {
                     client.close();
                 } catch (Exception e) {
-                    log.warn("关闭事务 Client 异常: {}", e.getMessage());
+                    producerLog.warn(PERF_PRODUCER_TEST, "关闭事务 Client 异常: {}", e.getMessage());
                 }
             }
             txClients.clear();
@@ -546,7 +579,9 @@ public class PerfTestServiceImpl implements PerfTestService {
         params.put("testTimePerCase", testTime);
         params.put("consumeAfterSend", consumeAfterSend);
         params.put("syncAck", syncAck);
-        TestLogHelper.logCaseStart(log, PERF_PRODUCER_TEST, "POC-9.1", "性能基准压测-同步发送与消费", "syncPerfTest", params);
+
+        // 同时输出至生产与消费两份专属日志文件
+        logPerfCaseStart("POC-9.1", "性能基准压测-同步发送与消费", "syncPerfTest", params);
 
         resetMetrics();
         clearAndCreateTopic(topicPartitionNum);
@@ -562,13 +597,13 @@ public class PerfTestServiceImpl implements PerfTestService {
         long consumeEndTime = testStartTime;
 
         try {
-            TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 1, 3, "启动 " + actualProducerNum + " 个生产者实例(" + totalProducerWorkers + " 工作线程)并开启指标监控...");
+            logPerfStep(1, 3, "启动 " + actualProducerNum + " 个生产者实例(" + totalProducerWorkers + " 工作线程)并开启指标监控...");
             startMetricsReporter();
 
             for (int p = 0; p < actualProducerNum; p++) {
                 Producer<byte[]> producer = createProducer();
                 if (producer == null) {
-                    log.error("创建同步 Producer 失败");
+                    producerLog.error(PERF_PRODUCER_TEST, "创建同步 Producer 失败");
                     for (int t = 0; t < threadsPerProducer; t++) {
                         producerLatch.countDown();
                     }
@@ -583,11 +618,11 @@ public class PerfTestServiceImpl implements PerfTestService {
             if (consumeAfterSend) {
                 produceStartTime = System.currentTimeMillis();
                 long producePhaseTime = testTime / 2;
-                TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 2, 3, "先生产后消费模式: 计划先生产 " + (producePhaseTime / 1000) + " 秒...");
+                logPerfStep(2, 3, "先生产后消费模式: 计划先生产 " + (producePhaseTime / 1000) + " 秒...");
                 try {
                     Thread.sleep(producePhaseTime);
                 } catch (InterruptedException e) {
-                    log.warn(PERF_PRODUCER_TEST, "同步压测生产阶段被外部中断");
+                    producerLog.warn(PERF_PRODUCER_TEST, "同步压测生产阶段被外部中断");
                     Thread.currentThread().interrupt();
                 }
                 isProduceStop.set(true);
@@ -595,16 +630,18 @@ public class PerfTestServiceImpl implements PerfTestService {
 
                 try {
                     producerLatch.await(5, TimeUnit.SECONDS);
-                } catch (InterruptedException ignored) {}
+                } catch (InterruptedException ignored) {
+                }
                 closeProducers(activeProducers);
 
                 long intervalWait = Math.min(caseInterval > 0 ? caseInterval : 2000, 2000);
                 try {
                     Thread.sleep(intervalWait);
-                } catch (InterruptedException ignored) {}
+                } catch (InterruptedException ignored) {
+                }
 
                 long consumePhaseTime = testTime / 2;
-                TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 2, 3, "先生产后消费模式: 启动 " + actualConsumerNum + " 个消费者拉取消息 (计划时长 " + (consumePhaseTime / 1000) + " 秒)...");
+                logPerfStep(2, 3, "先生产后消费模式: 启动 " + actualConsumerNum + " 个消费者拉取消息 (计划时长 " + (consumePhaseTime / 1000) + " 秒)...");
                 consumeStartTime = System.currentTimeMillis();
                 if (actualConsumerNum > 0) {
                     activeConsumers.addAll(startConsumers(actualConsumerNum, syncAck));
@@ -612,7 +649,7 @@ public class PerfTestServiceImpl implements PerfTestService {
                 try {
                     Thread.sleep(consumePhaseTime);
                 } catch (InterruptedException e) {
-                    log.warn(PERF_PRODUCER_TEST, "同步压测消费阶段被外部中断");
+                    consumerLog.warn(PERF_CONSUMER_TEST, "同步压测消费阶段被外部中断");
                     Thread.currentThread().interrupt();
                 }
                 isConsumeStop.set(true);
@@ -621,14 +658,15 @@ public class PerfTestServiceImpl implements PerfTestService {
             } else {
                 produceStartTime = System.currentTimeMillis();
                 consumeStartTime = System.currentTimeMillis();
-                TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 2, 3, "并发生产与消费运行中 (计划时长 " + (testTime / 1000) + " 秒)...");
+                logPerfStep(2, 3, "并发生产与消费运行中 (计划时长 " + (testTime / 1000) + " 秒)...");
                 if (actualConsumerNum > 0) {
                     activeConsumers.addAll(startConsumers(actualConsumerNum, syncAck));
                 }
                 try {
                     Thread.sleep(testTime);
                 } catch (InterruptedException e) {
-                    log.warn(PERF_PRODUCER_TEST, "同步并发压测被外部中断");
+                    producerLog.warn(PERF_PRODUCER_TEST, "同步并发压测被外部中断");
+                    consumerLog.warn(PERF_CONSUMER_TEST, "同步并发压测被外部中断");
                     Thread.currentThread().interrupt();
                 }
                 isProduceStop.set(true);
@@ -638,14 +676,15 @@ public class PerfTestServiceImpl implements PerfTestService {
 
                 try {
                     producerLatch.await(5, TimeUnit.SECONDS);
-                } catch (InterruptedException ignored) {}
+                } catch (InterruptedException ignored) {
+                }
                 closeProducers(activeProducers);
                 closeConsumers(activeConsumers);
             }
         } finally {
             isProduceStop.set(true);
             isConsumeStop.set(true);
-            TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 3, 3, "停止发送与消费，等待资源回收并汇总性能指标...");
+            logPerfStep(3, 3, "停止发送与消费，等待资源回收并汇总性能指标...");
             closeProducers(activeProducers);
             closeConsumers(activeConsumers);
             stopMetricsReporter();
@@ -675,10 +714,11 @@ public class PerfTestServiceImpl implements PerfTestService {
             summary += String.format(", 消费均值TPS=%.1f msg/s, 消费吞吐量=%.2f MB/s", consumeTps, consumeThroughputMB);
         }
         String detail = String.format("实测生产时长=%.1fs, 实测消费时长=%.1fs, 生产者=%d(线程/实例=%d), 消费者=%d, 单包大小=%dB",
-                produceDurationSec, consumeDurationSec, actualProducerNum, threadsPerProducer, actualConsumerNum, payloadSize);
+                produceDurationSec, consumeDurationSec, actualProducerNum, threadsPerProducer, actualConsumerNum,
+                payloadSize);
 
-        TestLogHelper.logVerdict(log, PERF_PRODUCER_TEST, "POC-9.1", "性能基准压测-同步发送与消费", pass, summary, detail);
-        TestLogHelper.logCaseEnd(log, PERF_PRODUCER_TEST, "POC-9.1", "性能基准压测-同步发送与消费", pass, totalTestDuration);
+        logPerfVerdict("POC-9.1", "性能基准压测-同步发送与消费", pass, summary, detail);
+        logPerfCaseEnd("POC-9.1", "性能基准压测-同步发送与消费", pass, totalTestDuration);
     }
 
     private void runSyncWorker(Producer<byte[]> producer, int msgSize, CountDownLatch latch) {
@@ -695,7 +735,7 @@ public class PerfTestServiceImpl implements PerfTestService {
                     produceNum.incrementAndGet();
                 } catch (Exception e) {
                     sendFailCount.incrementAndGet();
-                    log.error("同步发送消息异常", e);
+                    producerLog.error(PERF_PRODUCER_TEST, "同步发送消息异常", e);
                     try {
                         Thread.sleep(10);
                     } catch (InterruptedException ie) {
@@ -733,7 +773,9 @@ public class PerfTestServiceImpl implements PerfTestService {
         params.put("testTimePerCase", testTime);
         params.put("consumeAfterSend", consumeAfterSend);
         params.put("syncAck", syncAck);
-        TestLogHelper.logCaseStart(log, PERF_PRODUCER_TEST, "POC-9.2", "性能基准压测-异步高频发送", "asyncPerfTest", params);
+
+        // 同时输出至生产与消费两份专属日志文件
+        logPerfCaseStart("POC-9.2", "性能基准压测-异步高频发送", "asyncPerfTest", params);
 
         resetMetrics();
         clearAndCreateTopic(topicPartitionNum);
@@ -749,13 +791,13 @@ public class PerfTestServiceImpl implements PerfTestService {
         long consumeEndTime = testStartTime;
 
         try {
-            TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 1, 3, "启动 " + actualProducerNum + " 个异步生产者实例(" + totalProducerWorkers + " 工作线程)并开启指标监控...");
+            logPerfStep(1, 3, "启动 " + actualProducerNum + " 个异步生产者实例(" + totalProducerWorkers + " 工作线程)并开启指标监控...");
             startMetricsReporter();
 
             for (int p = 0; p < actualProducerNum; p++) {
                 Producer<byte[]> producer = createProducer();
                 if (producer == null) {
-                    log.error("创建异步 Producer 失败");
+                    producerLog.error(PERF_PRODUCER_TEST, "创建异步 Producer 失败");
                     for (int t = 0; t < threadsPerProducer; t++) {
                         producerLatch.countDown();
                     }
@@ -770,11 +812,11 @@ public class PerfTestServiceImpl implements PerfTestService {
             if (consumeAfterSend) {
                 produceStartTime = System.currentTimeMillis();
                 long producePhaseTime = testTime / 2;
-                TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 2, 3, "先生产后消费模式: 计划先生产 " + (producePhaseTime / 1000) + " 秒...");
+                logPerfStep(2, 3, "先生产后消费模式: 计划先生产 " + (producePhaseTime / 1000) + " 秒...");
                 try {
                     Thread.sleep(producePhaseTime);
                 } catch (InterruptedException e) {
-                    log.warn(PERF_PRODUCER_TEST, "异步压测生产阶段被外部中断");
+                    producerLog.warn(PERF_PRODUCER_TEST, "异步压测生产阶段被外部中断");
                     Thread.currentThread().interrupt();
                 }
                 isProduceStop.set(true);
@@ -782,16 +824,18 @@ public class PerfTestServiceImpl implements PerfTestService {
 
                 try {
                     producerLatch.await(5, TimeUnit.SECONDS);
-                } catch (InterruptedException ignored) {}
+                } catch (InterruptedException ignored) {
+                }
                 closeAsyncProducers(activeProducers);
 
                 long intervalWait = Math.min(caseInterval > 0 ? caseInterval : 2000, 2000);
                 try {
                     Thread.sleep(intervalWait);
-                } catch (InterruptedException ignored) {}
+                } catch (InterruptedException ignored) {
+                }
 
                 long consumePhaseTime = testTime / 2;
-                TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 2, 3, "先生产后消费模式: 启动 " + actualConsumerNum + " 个消费者拉取消息 (计划时长 " + (consumePhaseTime / 1000) + " 秒)...");
+                logPerfStep(2, 3, "先生产后消费模式: 启动 " + actualConsumerNum + " 个消费者拉取消息 (计划时长 " + (consumePhaseTime / 1000) + " 秒)...");
                 consumeStartTime = System.currentTimeMillis();
                 if (actualConsumerNum > 0) {
                     activeConsumers.addAll(startConsumers(actualConsumerNum, syncAck));
@@ -799,7 +843,7 @@ public class PerfTestServiceImpl implements PerfTestService {
                 try {
                     Thread.sleep(consumePhaseTime);
                 } catch (InterruptedException e) {
-                    log.warn(PERF_PRODUCER_TEST, "异步压测消费阶段被外部中断");
+                    consumerLog.warn(PERF_CONSUMER_TEST, "异步压测消费阶段被外部中断");
                     Thread.currentThread().interrupt();
                 }
                 isConsumeStop.set(true);
@@ -808,14 +852,15 @@ public class PerfTestServiceImpl implements PerfTestService {
             } else {
                 produceStartTime = System.currentTimeMillis();
                 consumeStartTime = System.currentTimeMillis();
-                TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 2, 3, "并发异步生产与消费运行中 (计划时长 " + (testTime / 1000) + " 秒)...");
+                logPerfStep(2, 3, "并发异步生产与消费运行中 (计划时长 " + (testTime / 1000) + " 秒)...");
                 if (actualConsumerNum > 0) {
                     activeConsumers.addAll(startConsumers(actualConsumerNum, syncAck));
                 }
                 try {
                     Thread.sleep(testTime);
                 } catch (InterruptedException e) {
-                    log.warn(PERF_PRODUCER_TEST, "异步并发压测被外部中断");
+                    producerLog.warn(PERF_PRODUCER_TEST, "异步并发压测被外部中断");
+                    consumerLog.warn(PERF_CONSUMER_TEST, "异步并发压测被外部中断");
                     Thread.currentThread().interrupt();
                 }
                 isProduceStop.set(true);
@@ -825,14 +870,15 @@ public class PerfTestServiceImpl implements PerfTestService {
 
                 try {
                     producerLatch.await(5, TimeUnit.SECONDS);
-                } catch (InterruptedException ignored) {}
+                } catch (InterruptedException ignored) {
+                }
                 closeAsyncProducers(activeProducers);
                 closeConsumers(activeConsumers);
             }
         } finally {
             isProduceStop.set(true);
             isConsumeStop.set(true);
-            TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 3, 3, "停止发送与消费，等待资源回收并汇总性能指标...");
+            logPerfStep(3, 3, "停止发送与消费，等待资源回收并汇总性能指标...");
             closeAsyncProducers(activeProducers);
             closeConsumers(activeConsumers);
             stopMetricsReporter();
@@ -862,10 +908,11 @@ public class PerfTestServiceImpl implements PerfTestService {
             summary += String.format(", 消费均值TPS=%.1f msg/s, 消费吞吐量=%.2f MB/s", consumeTps, consumeThroughputMB);
         }
         String detail = String.format("实测生产时长=%.1fs, 实测消费时长=%.1fs, 生产者=%d(线程/实例=%d), 消费者=%d, 单包大小=%dB",
-                produceDurationSec, consumeDurationSec, actualProducerNum, threadsPerProducer, actualConsumerNum, payloadSize);
+                produceDurationSec, consumeDurationSec, actualProducerNum, threadsPerProducer, actualConsumerNum,
+                payloadSize);
 
-        TestLogHelper.logVerdict(log, PERF_PRODUCER_TEST, "POC-9.2", "性能基准压测-异步高频发送", pass, summary, detail);
-        TestLogHelper.logCaseEnd(log, PERF_PRODUCER_TEST, "POC-9.2", "性能基准压测-异步高频发送", pass, totalTestDuration);
+        logPerfVerdict("POC-9.2", "性能基准压测-异步高频发送", pass, summary, detail);
+        logPerfCaseEnd("POC-9.2", "性能基准压测-异步高频发送", pass, totalTestDuration);
     }
 
     private void runAsyncWorker(Producer<byte[]> producer, int msgSize, CountDownLatch latch) {
@@ -884,12 +931,12 @@ public class PerfTestServiceImpl implements PerfTestService {
                             })
                             .exceptionally(ex -> {
                                 sendFailCount.incrementAndGet();
-                                log.error("异步发送异常", ex);
+                                producerLog.error(PERF_PRODUCER_TEST, "异步发送异常", ex);
                                 return null;
                             });
                 } catch (Exception e) {
                     sendFailCount.incrementAndGet();
-                    log.error("异步发送提交异常", e);
+                    producerLog.error(PERF_PRODUCER_TEST, "异步发送提交异常", e);
                     try {
                         Thread.sleep(10);
                     } catch (InterruptedException ie) {
@@ -927,7 +974,9 @@ public class PerfTestServiceImpl implements PerfTestService {
         params.put("testTimePerCase", testTime);
         params.put("consumeAfterSend", consumeAfterSend);
         params.put("syncAck", syncAck);
-        TestLogHelper.logCaseStart(log, PERF_PRODUCER_TEST, "POC-9.5", "性能基准压测-事务消息性能", "txPerfTest", params);
+
+        // 同时输出至生产与消费两份专属日志文件
+        logPerfCaseStart("POC-9.5", "性能基准压测-事务消息性能", "txPerfTest", params);
 
         resetMetrics();
         clearAndCreateTopic(topicPartitionNum);
@@ -944,7 +993,7 @@ public class PerfTestServiceImpl implements PerfTestService {
         long consumeEndTime = testStartTime;
 
         try {
-            TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 1, 3, "启动 " + actualProducerNum + " 个事务生产者实例(" + totalProducerWorkers + " 工作线程)并开启指标监控...");
+            logPerfStep(1, 3, "启动 " + actualProducerNum + " 个事务生产者实例(" + totalProducerWorkers + " 工作线程)并开启指标监控...");
             startMetricsReporter();
 
             for (int p = 0; p < actualProducerNum; p++) {
@@ -953,7 +1002,7 @@ public class PerfTestServiceImpl implements PerfTestService {
                     txClient = buildClient(this.serviceUrl, true);
                     activeTxClients.add(txClient);
                 } catch (Exception e) {
-                    log.error("创建事务客户端异常", e);
+                    producerLog.error(PERF_PRODUCER_TEST, "创建事务客户端异常", e);
                     for (int t = 0; t < threadsPerProducer; t++) {
                         producerLatch.countDown();
                     }
@@ -972,7 +1021,7 @@ public class PerfTestServiceImpl implements PerfTestService {
                             .create();
                     activeProducers.add(producer);
                 } catch (Exception e) {
-                    log.error("创建事务 Producer 异常", e);
+                    producerLog.error(PERF_PRODUCER_TEST, "创建事务 Producer 异常", e);
                     for (int t = 0; t < threadsPerProducer; t++) {
                         producerLatch.countDown();
                     }
@@ -989,11 +1038,11 @@ public class PerfTestServiceImpl implements PerfTestService {
             if (consumeAfterSend) {
                 produceStartTime = System.currentTimeMillis();
                 long producePhaseTime = testTime / 2;
-                TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 2, 3, "先生产后消费模式: 计划先生产 " + (producePhaseTime / 1000) + " 秒...");
+                logPerfStep(2, 3, "先生产后消费模式: 计划先生产 " + (producePhaseTime / 1000) + " 秒...");
                 try {
                     Thread.sleep(producePhaseTime);
                 } catch (InterruptedException e) {
-                    log.warn(PERF_PRODUCER_TEST, "事务压测生产阶段被外部中断");
+                    producerLog.warn(PERF_PRODUCER_TEST, "事务压测生产阶段被外部中断");
                     Thread.currentThread().interrupt();
                 }
                 isProduceStop.set(true);
@@ -1001,17 +1050,19 @@ public class PerfTestServiceImpl implements PerfTestService {
 
                 try {
                     producerLatch.await(5, TimeUnit.SECONDS);
-                } catch (InterruptedException ignored) {}
+                } catch (InterruptedException ignored) {
+                }
                 closeProducers(activeProducers);
                 closeTxClients(activeTxClients);
 
                 long intervalWait = Math.min(caseInterval > 0 ? caseInterval : 2000, 2000);
                 try {
                     Thread.sleep(intervalWait);
-                } catch (InterruptedException ignored) {}
+                } catch (InterruptedException ignored) {
+                }
 
                 long consumePhaseTime = testTime / 2;
-                TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 2, 3, "先生产后消费模式: 启动 " + actualConsumerNum + " 个消费者拉取消息 (计划时长 " + (consumePhaseTime / 1000) + " 秒)...");
+                logPerfStep(2, 3, "先生产后消费模式: 启动 " + actualConsumerNum + " 个消费者拉取消息 (计划时长 " + (consumePhaseTime / 1000) + " 秒)...");
                 consumeStartTime = System.currentTimeMillis();
                 if (actualConsumerNum > 0) {
                     activeConsumers.addAll(startConsumers(actualConsumerNum, syncAck));
@@ -1019,7 +1070,7 @@ public class PerfTestServiceImpl implements PerfTestService {
                 try {
                     Thread.sleep(consumePhaseTime);
                 } catch (InterruptedException e) {
-                    log.warn(PERF_PRODUCER_TEST, "事务压测消费阶段被外部中断");
+                    consumerLog.warn(PERF_CONSUMER_TEST, "事务压测消费阶段被外部中断");
                     Thread.currentThread().interrupt();
                 }
                 isConsumeStop.set(true);
@@ -1028,14 +1079,15 @@ public class PerfTestServiceImpl implements PerfTestService {
             } else {
                 produceStartTime = System.currentTimeMillis();
                 consumeStartTime = System.currentTimeMillis();
-                TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 2, 3, "并发事务生产与消费运行中 (计划时长 " + (testTime / 1000) + " 秒)...");
+                logPerfStep(2, 3, "并发事务生产与消费运行中 (计划时长 " + (testTime / 1000) + " 秒)...");
                 if (actualConsumerNum > 0) {
                     activeConsumers.addAll(startConsumers(actualConsumerNum, syncAck));
                 }
                 try {
                     Thread.sleep(testTime);
                 } catch (InterruptedException e) {
-                    log.warn(PERF_PRODUCER_TEST, "事务并发压测被外部中断");
+                    producerLog.warn(PERF_PRODUCER_TEST, "事务并发压测被外部中断");
+                    consumerLog.warn(PERF_CONSUMER_TEST, "事务并发压测被外部中断");
                     Thread.currentThread().interrupt();
                 }
                 isProduceStop.set(true);
@@ -1045,7 +1097,8 @@ public class PerfTestServiceImpl implements PerfTestService {
 
                 try {
                     producerLatch.await(5, TimeUnit.SECONDS);
-                } catch (InterruptedException ignored) {}
+                } catch (InterruptedException ignored) {
+                }
                 closeProducers(activeProducers);
                 closeTxClients(activeTxClients);
                 closeConsumers(activeConsumers);
@@ -1053,7 +1106,7 @@ public class PerfTestServiceImpl implements PerfTestService {
         } finally {
             isProduceStop.set(true);
             isConsumeStop.set(true);
-            TestLogHelper.logStep(log, PERF_PRODUCER_TEST, 3, 3, "停止发送与消费，等待资源回收并汇总性能指标...");
+            logPerfStep(3, 3, "停止发送与消费，等待资源回收并汇总性能指标...");
             closeProducers(activeProducers);
             closeTxClients(activeTxClients);
             closeConsumers(activeConsumers);
@@ -1084,10 +1137,11 @@ public class PerfTestServiceImpl implements PerfTestService {
             summary += String.format(", 消费均值TPS=%.1f msg/s, 消费吞吐量=%.2f MB/s", consumeTps, consumeThroughputMB);
         }
         String detail = String.format("实测生产时长=%.1fs, 实测消费时长=%.1fs, 生产者=%d(线程/实例=%d), 消费者=%d, 单包大小=%dB",
-                produceDurationSec, consumeDurationSec, actualProducerNum, threadsPerProducer, actualConsumerNum, payloadSize);
+                produceDurationSec, consumeDurationSec, actualProducerNum, threadsPerProducer, actualConsumerNum,
+                payloadSize);
 
-        TestLogHelper.logVerdict(log, PERF_PRODUCER_TEST, "POC-9.5", "性能基准压测-事务消息性能", pass, summary, detail);
-        TestLogHelper.logCaseEnd(log, PERF_PRODUCER_TEST, "POC-9.5", "性能基准压测-事务消息性能", pass, totalTestDuration);
+        logPerfVerdict("POC-9.5", "性能基准压测-事务消息性能", pass, summary, detail);
+        logPerfCaseEnd("POC-9.5", "性能基准压测-事务消息性能", pass, totalTestDuration);
     }
 
     private void runTxWorker(TlqcnClient txClient, Producer<byte[]> producer, int msgSize, CountDownLatch latch) {
@@ -1110,12 +1164,12 @@ public class PerfTestServiceImpl implements PerfTestService {
                     produceNum.incrementAndGet();
                 } catch (Exception e) {
                     sendFailCount.incrementAndGet();
-                    log.error("事务消息生产提交异常", e);
+                    producerLog.error(PERF_PRODUCER_TEST, "事务消息生产提交异常", e);
                     if (txn != null) {
                         try {
                             txn.abort().get();
                         } catch (Exception abortEx) {
-                            log.warn("事务回滚异常: {}", abortEx.getMessage());
+                            producerLog.warn(PERF_PRODUCER_TEST, "事务回滚异常: {}", abortEx.getMessage());
                         }
                     }
                     try {

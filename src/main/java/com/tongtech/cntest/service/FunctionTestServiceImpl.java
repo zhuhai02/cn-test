@@ -37,7 +37,9 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     private static final Marker FUNCTION_TEST = MarkerFactory.getMarker("FUNCTION_TEST");
 
     private volatile TlqcnClient tlqcnClient;
+    private final TlqcnClient initialSpringClient;
     private volatile TlqcnAdmin tlqcnAdmin;
+    private final TlqcnAdmin initialSpringAdmin;
     private final TlqcnProperties tlqcnProperties;
 
     private String topic;
@@ -98,7 +100,9 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     public FunctionTestServiceImpl(TlqcnClient tlqcnClient, TlqcnAdmin tlqcnAdmin,
             TlqcnProperties tlqcnProperties) {
         this.tlqcnClient = tlqcnClient;
+        this.initialSpringClient = tlqcnClient;
         this.tlqcnAdmin = tlqcnAdmin;
+        this.initialSpringAdmin = tlqcnAdmin;
         this.tlqcnProperties = tlqcnProperties;
         if (tlqcnProperties.getClient() != null) {
             this.serviceUrl = tlqcnProperties.getClient().getServiceUrl();
@@ -152,7 +156,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             TlqcnClient newClient = builder.build();
             TlqcnClient oldClient = this.tlqcnClient;
             this.tlqcnClient = newClient;
-            if (oldClient != null) {
+            if (oldClient != null && oldClient != initialSpringClient) {
                 try {
                     oldClient.close();
                 } catch (Exception ignored) {
@@ -170,7 +174,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             TlqcnAdmin newAdmin = TlqcnAdmin.builder().serviceHttpUrl(httpUrl).build();
             TlqcnAdmin oldAdmin = this.tlqcnAdmin;
             this.tlqcnAdmin = newAdmin;
-            if (oldAdmin != null) {
+            if (oldAdmin != null && oldAdmin != initialSpringAdmin) {
                 try {
                     oldAdmin.close();
                 } catch (Exception ignored) {

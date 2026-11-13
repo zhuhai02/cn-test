@@ -64,8 +64,9 @@ public class PerfTestServiceImpl implements PerfTestService {
     private long closeTime;
 
     private final ExecutorService perfTestExecutorService;
-    private final TlqcnClient tlqcnClient;
+    private volatile TlqcnClient tlqcnClient;
     private final TlqcnProperties tlqcnProperties;
+    private String serviceUrl;
 
     @Autowired
     public PerfTestServiceImpl(TlqcnClient tlqcnClient,
@@ -74,6 +75,9 @@ public class PerfTestServiceImpl implements PerfTestService {
         this.tlqcnClient = tlqcnClient;
         this.perfTestExecutorService = perfTestExecutorService;
         this.tlqcnProperties = tlqcnProperties;
+        if (tlqcnProperties != null && tlqcnProperties.getClient() != null) {
+            this.serviceUrl = tlqcnProperties.getClient().getServiceUrl();
+        }
         refreshParams();
     }
 
@@ -90,6 +94,54 @@ public class PerfTestServiceImpl implements PerfTestService {
             this.caseInterval = c.getCaseInterval();
             this.closeTime = c.getCloseTime();
         }
+        if (tlqcnProperties != null && tlqcnProperties.getClient() != null) {
+            String newServiceUrl = tlqcnProperties.getClient().getServiceUrl();
+            if (newServiceUrl != null && !newServiceUrl.isBlank() && !newServiceUrl.equals(this.serviceUrl)) {
+                rebuildTlqcnClient(newServiceUrl);
+            }
+        }
+    }
+
+    private synchronized void rebuildTlqcnClient(String url) {
+        if (url == null || url.isBlank()) {
+            if (tlqcnProperties != null && tlqcnProperties.getClient() != null) {
+                url = tlqcnProperties.getClient().getServiceUrl();
+            }
+        }
+        if (url == null || url.isBlank()) {
+            return;
+        }
+        try {
+            log.info("PerfTestServiceImpl 重新构建 TlqcnClient: {}", url);
+            ClientBuilder builder = TlqcnClient.builder().serviceUrl(url);
+            if (tlqcnProperties != null && tlqcnProperties.getClient() != null) {
+                if (tlqcnProperties.getClient().getAuthentication() != null
+                        && tlqcnProperties.getClient().getAuthentication().isEnabled()) {
+                    builder.authentication(
+                            AuthenticationFactory.token(tlqcnProperties.getClient().getAuthentication().getToken()));
+                }
+                if (tlqcnProperties.getClient().getInThreads() != null) {
+                    builder.ioThreads(tlqcnProperties.getClient().getInThreads());
+                }
+                if (tlqcnProperties.getClient().getListenerThreads() != null) {
+                    builder.listenerThreads(tlqcnProperties.getClient().getListenerThreads());
+                }
+            }
+            this.tlqcnClient = builder.build();
+            this.serviceUrl = url;
+            log.info("PerfTestServiceImpl TlqcnClient 重建并连接成功: {}", url);
+        } catch (Exception e) {
+            log.error("PerfTestServiceImpl 重建 TlqcnClient 失败: {}", e.getMessage(), e);
+        }
+    }
+
+    private synchronized TlqcnClient getTlqcnClient() {
+        String currentUrl = (tlqcnProperties != null && tlqcnProperties.getClient() != null)
+                ? tlqcnProperties.getClient().getServiceUrl() : null;
+        if (this.tlqcnClient == null || (currentUrl != null && !currentUrl.isBlank() && !currentUrl.equals(this.serviceUrl))) {
+            rebuildTlqcnClient(currentUrl);
+        }
+        return this.tlqcnClient;
     }
 
     /**
@@ -175,14 +227,39 @@ public class PerfTestServiceImpl implements PerfTestService {
 
     private Producer<byte[]> createProducer() {
         try {
-            return tlqcnClient.newProducer(Schema.BYTES)
-                    .topic(topic)
-                    .sendTimeout(0, TimeUnit.SECONDS)
-                    .batchingMaxPublishDelay(batchingMaxPublishDelay, TimeUnit.MILLISECONDS)
-                    .batchingMaxMessages(batchingMaxMessages)
-                    .batchingMaxBytes(5 * 1024 * 1024)
-                    .blockIfQueueFull(true)
-                    .create();
+            TlqcnClient client = getTlqcnClient();
+            if (client == null) {
+                return null;
+            }
+            try {
+                return client.newProducer(Schema.BYTES)
+                        .topic(topic)
+                        .sendTimeout(0, TimeUnit.SECONDS)
+                        .batchingMaxPublishDelay(batchingMaxPublishDelay, TimeUnit.MILLISECONDS)
+                        .batchingMaxMessages(batchingMaxMessages)
+                        .batchingMaxBytes(5 * 1024 * 1024)
+                        .blockIfQueueFull(true)
+                        .create();
+            } catch (TlqcnClientException e) {
+                if (e instanceof TlqcnClientException.AlreadyClosedException
+                        || (e.getMessage() != null && e.getMessage().contains("already closed"))) {
+                    log.warn("检测到 TlqcnClient 已被关闭，尝试重新构建并重试创建 Producer...");
+                    rebuildTlqcnClient(this.serviceUrl);
+                    client = getTlqcnClient();
+                    if (client == null) {
+                        return null;
+                    }
+                    return client.newProducer(Schema.BYTES)
+                            .topic(topic)
+                            .sendTimeout(0, TimeUnit.SECONDS)
+                            .batchingMaxPublishDelay(batchingMaxPublishDelay, TimeUnit.MILLISECONDS)
+                            .batchingMaxMessages(batchingMaxMessages)
+                            .batchingMaxBytes(5 * 1024 * 1024)
+                            .blockIfQueueFull(true)
+                            .create();
+                }
+                throw e;
+            }
         } catch (TlqcnClientException e) {
             log.error("创建producer异常, topic: {}", topic, e);
         }
@@ -501,28 +578,28 @@ public class PerfTestServiceImpl implements PerfTestService {
 
     private void startConsume(boolean syncAck) {
         try {
-            Consumer<byte[]> consumer = tlqcnClient.newConsumer(Schema.BYTES)
-                    .topic(topic)
-                    .subscriptionName("perf_test_subscription")
-                    .subscriptionType(SubscriptionType.Shared)
-                    .receiverQueueSize(100000)
-                    .autoScaledReceiverQueueSizeEnabled(true)
-                    .messageListener((consumer1, msg) -> {
-                        messagesReceived.increment();
-                        bytesReceived.add(msg.size());
-                        if (syncAck) {
-                            try {
-                                consumer1.acknowledge(msg);
-                                consummerNum.incrementAndGet();
-                            } catch (TlqcnClientException e) {
-                                log.error("ack error", e);
-                            }
-                        } else {
-                            consumer1.acknowledgeAsync(msg);
-                            consummerNum.incrementAndGet();
-                        }
-                    })
-                    .subscribe();
+            TlqcnClient client = getTlqcnClient();
+            if (client == null) {
+                log.error("TlqcnClient 为空，无法启动 Consumer");
+                return;
+            }
+            Consumer<byte[]> consumer;
+            try {
+                consumer = createConsumer(client, syncAck);
+            } catch (TlqcnClientException e) {
+                if (e instanceof TlqcnClientException.AlreadyClosedException
+                        || (e.getMessage() != null && e.getMessage().contains("already closed"))) {
+                    log.warn("检测到 TlqcnClient 已被关闭，尝试重新构建并重试创建 Consumer...");
+                    rebuildTlqcnClient(this.serviceUrl);
+                    client = getTlqcnClient();
+                    if (client == null) {
+                        return;
+                    }
+                    consumer = createConsumer(client, syncAck);
+                } else {
+                    throw e;
+                }
+            }
 
             while (!isStop.get()) {
                 try {
@@ -531,14 +608,41 @@ public class PerfTestServiceImpl implements PerfTestService {
                     break;
                 }
             }
-            try {
-                consumer.close();
-            } catch (TlqcnClientException e) {
-                log.error("关闭consumer异常", e);
+            if (consumer != null) {
+                try {
+                    consumer.close();
+                } catch (TlqcnClientException e) {
+                    log.error("关闭consumer异常", e);
+                }
             }
         } catch (TlqcnClientException e) {
             log.error("创建consumer异常", e);
         }
+    }
+
+    private Consumer<byte[]> createConsumer(TlqcnClient client, boolean syncAck) throws TlqcnClientException {
+        return client.newConsumer(Schema.BYTES)
+                .topic(topic)
+                .subscriptionName("perf_test_subscription")
+                .subscriptionType(SubscriptionType.Shared)
+                .receiverQueueSize(100000)
+                .autoScaledReceiverQueueSizeEnabled(true)
+                .messageListener((consumer1, msg) -> {
+                    messagesReceived.increment();
+                    bytesReceived.add(msg.size());
+                    if (syncAck) {
+                        try {
+                            consumer1.acknowledge(msg);
+                            consummerNum.incrementAndGet();
+                        } catch (TlqcnClientException e) {
+                            log.error("ack error", e);
+                        }
+                    } else {
+                        consumer1.acknowledgeAsync(msg);
+                        consummerNum.incrementAndGet();
+                    }
+                })
+                .subscribe();
     }
 
     /**

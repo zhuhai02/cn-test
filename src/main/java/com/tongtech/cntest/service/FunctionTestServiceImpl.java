@@ -292,20 +292,25 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.1 同步发送测试
+    // 1.2 同步发送测试
     // ====================================================================================
     @Override
     public void syncSendTest() {
         refreshParams();
         long start = System.currentTimeMillis();
-        Map<String, Object> params = new LinkedHashMap<>();
-        params.put("topic", topic);
-        params.put("msgNum", msgNum);
-        params.put("consumerNum", consumerNum);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.1", "基础消息模型-同步发送", "syncSendTest", params);
+        int actualMsgNum = getParamInt("msgNum", msgNum > 0 ? msgNum : 10);
+        int actualConsumerNum = getParamInt("consumerNum", consumerNum > 0 ? consumerNum : 1);
+        String baseTopic = getParamString("topic", topic);
+        String syncTopic = baseTopic + (baseTopic.endsWith("_sync") ? "" : "_sync");
 
-        TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "清理并创建主题，启动 " + consumerNum + " 个消费者...");
-        clearAndCreateTopic(topic);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", syncTopic);
+        params.put("msgNum", actualMsgNum);
+        params.put("consumerNum", actualConsumerNum);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-1.2", "基础消息模型-同步发送", "syncSendTest", params);
+
+        TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "清理并创建主题，启动 " + actualConsumerNum + " 个消费者...");
+        clearAndCreateTopic(syncTopic);
         Producer<Long> producer = null;
         List<Consumer<Long>> consumers = new ArrayList<>();
         AtomicInteger receivedCount = new AtomicInteger(0);
@@ -313,17 +318,17 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         AtomicInteger sendFailCount = new AtomicInteger(0);
 
         try {
-            for (int i = 0; i < consumerNum; i++) {
+            for (int i = 0; i < actualConsumerNum; i++) {
                 final String consumerName = "sync_consumer_" + i;
                 Consumer<Long> consumer = tlqcnClient.newConsumer(Schema.INT64)
-                        .topic(topic)
+                        .topic(syncTopic)
                         .consumerName(consumerName)
                         .subscriptionName("Sync_sub")
                         .subscriptionType(SubscriptionType.Shared)
                         .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                         .messageListener((cons, msg) -> {
                             int curr = receivedCount.incrementAndGet();
-                            TestLogHelper.logReceive(log, FUNCTION_TEST, curr, msgNum,
+                            TestLogHelper.logReceive(log, FUNCTION_TEST, curr, actualMsgNum,
                                     cons.getConsumerName(), msg.getMessageId(), msg.getValue(), null);
                             try {
                                 cons.acknowledge(msg);
@@ -336,18 +341,18 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             }
 
             Thread.sleep(2000);
-            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "同步发送 " + msgNum + " 条消息...");
-            producer = createProducer(topic, Schema.INT64);
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "同步发送 " + actualMsgNum + " 条消息...");
+            producer = createProducer(syncTopic, Schema.INT64);
             long totalSendTime = 0;
 
-            for (long i = 0; i < msgNum; i++) {
+            for (long i = 0; i < actualMsgNum; i++) {
                 long sendStartTime = System.currentTimeMillis();
                 try {
                     MessageId send = producer.send(i);
                     long sendCost = System.currentTimeMillis() - sendStartTime;
                     totalSendTime += sendCost;
                     sendSuccessCount.incrementAndGet();
-                    TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, msgNum, send, i, "耗时 " + sendCost + "ms");
+                    TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, actualMsgNum, send, i, "耗时 " + sendCost + "ms");
                 } catch (TlqcnClientException e) {
                     sendFailCount.incrementAndGet();
                     log.error(FUNCTION_TEST, "同步发送失败，内容<{}>: {}", i, e.getMessage());
@@ -356,24 +361,24 @@ public class FunctionTestServiceImpl implements FunctionTestService {
 
             TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "等待消费端拉取并核验消息完整性...");
             long deadline = System.currentTimeMillis() + 10_000;
-            while (receivedCount.get() < msgNum && System.currentTimeMillis() < deadline) {
+            while (receivedCount.get() < actualMsgNum && System.currentTimeMillis() < deadline) {
                 Thread.sleep(200);
             }
 
             long duration = System.currentTimeMillis() - start;
             double avgCost = sendSuccessCount.get() > 0 ? (double) totalSendTime / sendSuccessCount.get() : 0;
-            boolean pass = (sendSuccessCount.get() == msgNum) && (receivedCount.get() == msgNum);
+            boolean pass = (sendSuccessCount.get() == actualMsgNum) && (receivedCount.get() == actualMsgNum);
             String summary = String.format("同步发送验证%s: 发送成功=%d/%d, 失败=%d, 消费接收=%d/%d, 平均发送耗时=%.2fms",
-                    pass ? "通过" : "未达预期", sendSuccessCount.get(), msgNum, sendFailCount.get(),
-                    receivedCount.get(), msgNum, avgCost);
+                    pass ? "通过" : "未达预期", sendSuccessCount.get(), actualMsgNum, sendFailCount.get(),
+                    receivedCount.get(), actualMsgNum, avgCost);
             String detail = String.format("总耗时=%dms, 消费者数=%d, 丢失消息数=%d",
-                    duration, consumers.size(), Math.max(0, msgNum - receivedCount.get()));
+                    duration, consumers.size(), Math.max(0, actualMsgNum - receivedCount.get()));
 
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.1", "基础消息模型-同步发送", pass, summary, detail);
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.1", "基础消息模型-同步发送", pass, duration);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-1.2", "基础消息模型-同步发送", pass, summary, detail);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-1.2", "基础消息模型-同步发送", pass, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "同步发送测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.1", "基础消息模型-同步发送", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-1.2", "基础消息模型-同步发送", false,
                     "执行异常: " + e.getMessage(), null);
         } finally {
             for (Consumer<Long> c : consumers) {
@@ -384,20 +389,25 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.2 异步发送测试
+    // 1.3 异步发送测试
     // ====================================================================================
     @Override
     public void asyncSendTest() {
         refreshParams();
         long start = System.currentTimeMillis();
-        Map<String, Object> params = new LinkedHashMap<>();
-        params.put("topic", topic);
-        params.put("msgNum", msgNum);
-        params.put("consumerNum", consumerNum);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.2", "基础消息模型-异步发送", "asyncSendTest", params);
+        int actualMsgNum = getParamInt("msgNum", msgNum > 0 ? msgNum : 10);
+        int actualConsumerNum = getParamInt("consumerNum", consumerNum > 0 ? consumerNum : 1);
+        String baseTopic = getParamString("topic", topic);
+        String asyncTopic = baseTopic + (baseTopic.endsWith("_async") ? "" : "_async");
 
-        TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "清理并创建主题，启动 " + consumerNum + " 个消费者...");
-        clearAndCreateTopic(topic);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("topic", asyncTopic);
+        params.put("msgNum", actualMsgNum);
+        params.put("consumerNum", actualConsumerNum);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-1.3", "基础消息模型-异步发送", "asyncSendTest", params);
+
+        TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "清理并创建主题，启动 " + actualConsumerNum + " 个消费者...");
+        clearAndCreateTopic(asyncTopic);
         Producer<Long> producer = null;
         List<Consumer<Long>> consumers = new ArrayList<>();
         AtomicInteger receivedCount = new AtomicInteger(0);
@@ -405,17 +415,17 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         AtomicInteger sendFailCount = new AtomicInteger(0);
 
         try {
-            for (int i = 0; i < consumerNum; i++) {
-                final String consumerName = "aync_consumer_" + i;
+            for (int i = 0; i < actualConsumerNum; i++) {
+                final String consumerName = "async_consumer_" + i;
                 Consumer<Long> consumer = tlqcnClient.newConsumer(Schema.INT64)
-                        .topic(topic)
+                        .topic(asyncTopic)
                         .consumerName(consumerName)
-                        .subscriptionName("Aync_sub")
+                        .subscriptionName("Async_sub")
                         .subscriptionType(SubscriptionType.Shared)
                         .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                         .messageListener((cons, msg) -> {
                             int curr = receivedCount.incrementAndGet();
-                            TestLogHelper.logReceive(log, FUNCTION_TEST, curr, msgNum,
+                            TestLogHelper.logReceive(log, FUNCTION_TEST, curr, actualMsgNum,
                                     cons.getConsumerName(), msg.getMessageId(), msg.getValue(), null);
                             try {
                                 cons.acknowledge(msg);
@@ -428,18 +438,18 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             }
 
             Thread.sleep(2000);
-            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "并发异步发送 " + msgNum + " 条消息...");
-            producer = createProducer(topic, Schema.INT64);
-            CountDownLatch sendLatch = new CountDownLatch(msgNum);
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "并发异步发送 " + actualMsgNum + " 条消息...");
+            producer = createProducer(asyncTopic, Schema.INT64);
+            CountDownLatch sendLatch = new CountDownLatch(actualMsgNum);
 
-            for (long i = 0; i < msgNum; i++) {
+            for (long i = 0; i < actualMsgNum; i++) {
                 long finalI = i;
                 long sendStartTime = System.currentTimeMillis();
                 producer.sendAsync(i)
                         .thenAccept(send -> {
                             long cost = System.currentTimeMillis() - sendStartTime;
                             sendSuccessCount.incrementAndGet();
-                            TestLogHelper.logSend(log, FUNCTION_TEST, finalI + 1, msgNum, send, finalI,
+                            TestLogHelper.logSend(log, FUNCTION_TEST, finalI + 1, actualMsgNum, send, finalI,
                                     "耗时 " + cost + "ms");
                             sendLatch.countDown();
                         })
@@ -455,23 +465,23 @@ public class FunctionTestServiceImpl implements FunctionTestService {
 
             TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "等待消费端拉取并核验消息完整性...");
             long deadline = System.currentTimeMillis() + 10_000;
-            while (receivedCount.get() < msgNum && System.currentTimeMillis() < deadline) {
+            while (receivedCount.get() < actualMsgNum && System.currentTimeMillis() < deadline) {
                 Thread.sleep(200);
             }
 
             long duration = System.currentTimeMillis() - start;
-            boolean pass = allSendCompleted && (sendSuccessCount.get() == msgNum) && (receivedCount.get() == msgNum);
+            boolean pass = allSendCompleted && (sendSuccessCount.get() == actualMsgNum) && (receivedCount.get() == actualMsgNum);
             String summary = String.format("异步发送验证%s: 发送成功=%d/%d, 发送失败=%d, 消费接收=%d/%d",
-                    pass ? "通过" : "未达预期", sendSuccessCount.get(), msgNum, sendFailCount.get(),
-                    receivedCount.get(), msgNum);
+                    pass ? "通过" : "未达预期", sendSuccessCount.get(), actualMsgNum, sendFailCount.get(),
+                    receivedCount.get(), actualMsgNum);
             String detail = String.format("总耗时=%dms, 发送完成=%s, 丢失数=%d",
-                    duration, allSendCompleted, Math.max(0, msgNum - receivedCount.get()));
+                    duration, allSendCompleted, Math.max(0, actualMsgNum - receivedCount.get()));
 
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.2", "基础消息模型-异步发送", pass, summary, detail);
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.2", "基础消息模型-异步发送", pass, duration);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-1.3", "基础消息模型-异步发送", pass, summary, detail);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-1.3", "基础消息模型-异步发送", pass, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "异步发送测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.2", "基础消息模型-异步发送", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-1.3", "基础消息模型-异步发送", false,
                     "执行异常: " + e.getMessage(), null);
         } finally {
             for (Consumer<Long> c : consumers) {
@@ -482,7 +492,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.4 单向发送测试
+    // 1.4 单向发送测试
     // ====================================================================================
     @Override
     public void onewaySendTest() {
@@ -494,7 +504,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("topic", onewayTopic);
         params.put("msgNum", onewayMsgCount);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.4", "基础消息模型-单向发送", "onewaySendTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-1.4", "基础消息模型-单向发送", "onewaySendTest", params);
 
         clearAndCreateTopic(onewayTopic);
         Producer<String> producer = null;
@@ -561,11 +571,11 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             String detail = String.format("总耗时=%dms, 非阻塞判定=%s, 接收完整性=%s",
                     duration, nonBlockingPass, receivePass);
 
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.4", "基础消息模型-单向发送", pass, summary, detail);
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.4", "基础消息模型-单向发送", pass, duration);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-1.4", "基础消息模型-单向发送", pass, summary, detail);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-1.4", "基础消息模型-单向发送", pass, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "单向发送测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.4", "基础消息模型-单向发送", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-1.4", "基础消息模型-单向发送", false,
                     "执行异常: " + e.getMessage(), null);
         } finally {
             TestLogHelper.safeClose(consumer, "OnewayConsumer", log, FUNCTION_TEST);
@@ -574,7 +584,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.3 订阅类型测试 (Exclusive / Failover / Shared / Key_Shared)
+    // 5.1 订阅类型测试 (Exclusive / Failover / Shared / Key_Shared)
     // ====================================================================================
     @Override
     public void subscribeTypeTest() {
@@ -582,30 +592,33 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         long start = System.currentTimeMillis();
         int effectiveConsumerNum = getParamInt("consumerNum", consumerNum > 0 ? consumerNum : 2);
         int count = getParamInt("msgNum", Math.max(msgNum, 10));
+        String baseTopic = getParamString("topic", topic);
+        String subTypeTopic = baseTopic + (baseTopic.endsWith("_sub_type") ? "" : "_sub_type");
+
         Map<String, Object> params = new LinkedHashMap<>();
-        params.put("topic", topic);
+        params.put("topic", subTypeTopic);
         params.put("consumerNum", effectiveConsumerNum);
         params.put("msgNum", count);
         params.put("subTypes", "Exclusive, Failover, Shared, Key_Shared");
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.3", "基础消息模型-多订阅类型", "subscribeTypeTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-5.1", "基础消息模型-多订阅类型", "subscribeTypeTest", params);
 
-        boolean exPass = subscribeTest("Exclusive_sub", SubscriptionType.Exclusive, effectiveConsumerNum, count);
-        boolean foPass = subscribeTest("Failover_sub", SubscriptionType.Failover, effectiveConsumerNum, count);
-        boolean shPass = subscribeTest("Shared_sub", SubscriptionType.Shared, effectiveConsumerNum, count);
-        boolean ksPass = subscribeTest("Key_Shared_sub", SubscriptionType.Key_Shared, effectiveConsumerNum, count);
+        boolean exPass = subscribeTest(subTypeTopic, "Exclusive_sub", SubscriptionType.Exclusive, effectiveConsumerNum, count);
+        boolean foPass = subscribeTest(subTypeTopic, "Failover_sub", SubscriptionType.Failover, effectiveConsumerNum, count);
+        boolean shPass = subscribeTest(subTypeTopic, "Shared_sub", SubscriptionType.Shared, effectiveConsumerNum, count);
+        boolean ksPass = subscribeTest(subTypeTopic, "Key_Shared_sub", SubscriptionType.Key_Shared, effectiveConsumerNum, count);
 
         boolean allPass = exPass && foPass && shPass && ksPass;
         long duration = System.currentTimeMillis() - start;
         String summary = String.format("4类订阅模式测试%s: Exclusive=%s, Failover=%s, Shared=%s, Key_Shared=%s",
                 allPass ? "全部通过" : "部分未达预期", exPass, foPass, shPass, ksPass);
 
-        TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.3", "基础消息模型-多订阅类型", allPass, summary,
+        TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.1", "基础消息模型-多订阅类型", allPass, summary,
                 "耗时: " + duration + "ms");
-        TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.3", "基础消息模型-多订阅类型", allPass, duration);
+        TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-5.1", "基础消息模型-多订阅类型", allPass, duration);
     }
 
-    private boolean subscribeTest(String subName, SubscriptionType subscriptionType, int consumerNum, int count) {
-        clearAndCreateTopic(topic);
+    private boolean subscribeTest(String topicName, String subName, SubscriptionType subscriptionType, int consumerNum, int count) {
+        clearAndCreateTopic(topicName);
         log.info(FUNCTION_TEST, ">>>>> 开始子项测试: {} 订阅模式 (消费者数: {}, 消息数: {}) <<<<<", subscriptionType, consumerNum,
                 count);
         List<Consumer<Long>> consumers = new ArrayList<>();
@@ -620,7 +633,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                 countPerConsumer.put(consumerName, new AtomicInteger(0));
                 try {
                     Consumer<Long> consumer = tlqcnClient.newConsumer(Schema.INT64)
-                            .topic(topic)
+                            .topic(topicName)
                             .consumerName(consumerName)
                             .subscriptionName(subName)
                             .subscriptionType(subscriptionType)
@@ -652,7 +665,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             }
 
             Thread.sleep(2000);
-            producer = createProducer(topic, Schema.INT64);
+            producer = createProducer(topicName, Schema.INT64);
 
             for (long i = 0; i < count; i++) {
                 if (subscriptionType == SubscriptionType.Failover && i == count / 2 && consumers.size() > 1) {
@@ -738,7 +751,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.17 过滤消费 (Tag过滤 & SQL92过滤)
+    // 5.3 & 5.4 过滤消费 (Tag过滤 & SQL92过滤)
     // ====================================================================================
     @Override
     public void messageFilterTest() {
@@ -746,13 +759,15 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         long start = System.currentTimeMillis();
         int filterCount = getParamInt("msgNum", 10);
         String sqlExpr = getParamString("sqlExpr", "tag1 IS NOT NULL AND (tag1 IN ('123', '345'))");
+        String baseTopic = getParamString("topic", topic);
+        String filterTopic = baseTopic + (baseTopic.endsWith("_filter") ? "" : "_filter");
         Map<String, Object> params = new LinkedHashMap<>();
-        params.put("topic", topic);
+        params.put("topic", filterTopic);
         params.put("msgNum", filterCount);
         params.put("sqlExpr", sqlExpr);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.17", "过滤消费-Tag/SQL92过滤", "messageFilterTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-5.3 & 5.4", "过滤消费-Tag/SQL92过滤", "messageFilterTest", params);
 
-        clearAndCreateTopic(topic);
+        clearAndCreateTopic(filterTopic);
         Consumer<String> tagFilter = null;
         Consumer<String> sql92Filter = null;
         Producer<String> producer = null;
@@ -781,16 +796,16 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             Map<String, String> tagFilterProperties = new HashMap<>();
             tagFilterProperties.put(tag1, "123");
             tagFilterProperties.put(tag2, "321");
-            tagFilter = filterSubscribe("tag_filter", tagFilterProperties, tagMatchCount, expectedTagMatches);
+            tagFilter = filterSubscribe(filterTopic, "tag_filter", tagFilterProperties, tagMatchCount, expectedTagMatches);
             log.info(FUNCTION_TEST, "   [Tag过滤器订阅] tag1='123' or tag2='321', 期望匹配={}条", expectedTagMatches);
 
             Map<String, String> sql92FilterProperties = new HashMap<>();
             sql92FilterProperties.put("TLQ_CN_SQL92_FILTER_EXPRESSION", sqlExpr);
-            sql92Filter = filterSubscribe("sql92_filter", sql92FilterProperties, sql92MatchCount, expectedSqlMatches);
+            sql92Filter = filterSubscribe(filterTopic, "sql92_filter", sql92FilterProperties, sql92MatchCount, expectedSqlMatches);
             log.info(FUNCTION_TEST, "   [SQL92过滤器订阅] {}, 期望匹配={}条", sqlExpr, expectedSqlMatches);
 
             TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "循环发送带属性的多样化消息 (共 " + filterCount + " 条)...");
-            producer = createProducer(topic, Schema.STRING);
+            producer = createProducer(filterTopic, Schema.STRING);
 
             for (int i = 0; i < filterCount; i++) {
                 int first = i % 5;
@@ -821,13 +836,13 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     sql92MatchCount.get(), expectedSqlMatches);
             String detail = String.format("耗时=%dms, Tag精准度=%s, SQL92精准度=%s", duration, tagPass, sqlPass);
 
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.17", "过滤消费-Tag/SQL92过滤", pass, summary, detail);
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.17", "过滤消费-Tag/SQL92过滤", pass, duration);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.3 & 5.4", "过滤消费-Tag/SQL92过滤", pass, summary, detail);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-5.3 & 5.4", "过滤消费-Tag/SQL92过滤", pass, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "消息过滤测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.17", "过滤消费-Tag/SQL92过滤", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.3 & 5.4", "过滤消费-Tag/SQL92过滤", false,
                     "执行异常: " + e.getMessage(), null);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.17", "过滤消费-Tag/SQL92过滤", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.3 & 5.4", "过滤消费-Tag/SQL92过滤", false,
                     "注意是否在broker 开启对应配置: " + "entryFilterNames = entryTagFilter entryFiltersDirectory = interceptors ",
                     null);
         } finally {
@@ -837,11 +852,11 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         }
     }
 
-    private Consumer<String> filterSubscribe(String subName, Map<String, String> subscriptionProperties,
+    private Consumer<String> filterSubscribe(String topicName, String subName, Map<String, String> subscriptionProperties,
             AtomicInteger counter, int expectedCount)
             throws TlqcnClientException {
         return tlqcnClient.newConsumer(Schema.STRING)
-                .topic(topic)
+                .topic(topicName)
                 .subscriptionName(subName)
                 .subscriptionType(SubscriptionType.Shared)
                 .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
@@ -859,7 +874,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.18 消息回溯测试
+    // 5.8 & 8.5 消息回溯测试
     // ====================================================================================
     @Override
     public void messageSeekTest() {
@@ -871,14 +886,17 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             seekIndex = Math.max(0, seekTotal / 2);
         int expectedAfterSeek = seekTotal - seekIndex;
 
+        String baseTopic = getParamString("topic", topic);
+        String seekTopic = baseTopic + (baseTopic.endsWith("_seek") ? "" : "_seek");
+
         Map<String, Object> params = new LinkedHashMap<>();
-        params.put("topic", topic);
+        params.put("topic", seekTopic);
         params.put("subName", "seek_sub");
         params.put("msgNum", seekTotal);
         params.put("seekIndex", seekIndex);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.18", "消息回溯-指定MessageId回溯", "messageSeekTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-5.8 & 8.5", "消息回溯-指定MessageId回溯", "messageSeekTest", params);
 
-        clearAndCreateTopic(topic);
+        clearAndCreateTopic(seekTopic);
         Producer<Long> producer = null;
         Consumer<Long> consumer = null;
         MessageId targetSeekId = null;
@@ -892,7 +910,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             final int finalSeekTotal = seekTotal;
             final int finalExpectedAfterSeek = expectedAfterSeek;
             consumer = tlqcnClient.newConsumer(Schema.INT64)
-                    .topic(topic)
+                    .topic(seekTopic)
                     .consumerName("seek_consumer")
                     .subscriptionName("seek_sub")
                     .subscriptionType(SubscriptionType.Shared)
@@ -915,7 +933,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     })
                     .subscribe();
 
-            producer = createProducer(topic, Schema.INT64);
+            producer = createProducer(seekTopic, Schema.INT64);
             for (long i = 0; i < seekTotal; i++) {
                 MessageId send = producer.send(i);
                 TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, seekTotal, send, i,
@@ -933,7 +951,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
 
             TestLogHelper.logStep(log, FUNCTION_TEST, 3, 4, "执行 resetCursor 重置游标至目标位点...");
             seekTriggered.set(true);
-            tlqcnAdmin.topics().resetCursor(topic, "seek_sub", targetSeekId);
+            tlqcnAdmin.topics().resetCursor(seekTopic, "seek_sub", targetSeekId);
             log.info(FUNCTION_TEST, "游标成功重置至 MessageId<{}>", targetSeekId);
 
             TestLogHelper.logStep(log, FUNCTION_TEST, 4, 4, "验证游标重置后是否重新投递后续消息并核验位点精准度...");
@@ -957,12 +975,12 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             String summary = String.format("消息回溯验证%s: 重置前消费=%d, 回溯重投消费=%d, 首条位点值=%s(期望=%d), 序列保序=%s",
                     pass ? "通过" : "未达预期", consumedBeforeSeek.get(), consumedAfterSeek.get(), firstAfterSeekVal, seekIndex, seqMonotonic);
 
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.18", "消息回溯-指定MessageId回溯", pass, summary,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.8 & 8.5", "消息回溯-指定MessageId回溯", pass, summary,
                     "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.18", "消息回溯-指定MessageId回溯", pass, duration);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-5.8 & 8.5", "消息回溯-指定MessageId回溯", pass, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "消息回溯测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.18", "消息回溯-指定MessageId回溯", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.8 & 8.5", "消息回溯-指定MessageId回溯", false,
                     "执行异常: " + e.getMessage(), null);
         } finally {
             TestLogHelper.safeClose(consumer, "SeekConsumer", log, FUNCTION_TEST);
@@ -971,7 +989,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.15 广播消费测试 (Reader全量独立消费)
+    // 5.2 广播消费测试 (Reader全量独立消费)
     // ====================================================================================
     @Override
     public void broadcastConsumeTest() {
@@ -979,13 +997,15 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         long start = System.currentTimeMillis();
         int readerCount = getParamInt("readerCount", 3);
         int totalMsgs = getParamInt("msgNum", 10);
+        String baseTopic = getParamString("topic", topic);
+        String broadcastTopic = baseTopic + (baseTopic.endsWith("_broadcast") ? "" : "_broadcast");
         Map<String, Object> params = new LinkedHashMap<>();
-        params.put("topic", topic);
+        params.put("topic", broadcastTopic);
         params.put("readerCount", readerCount);
         params.put("msgNum", totalMsgs);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.15", "广播消费-全量独立消费", "broadcastConsumeTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-5.2", "广播消费-全量独立消费", "broadcastConsumeTest", params);
 
-        clearAndCreateTopic(topic);
+        clearAndCreateTopic(broadcastTopic);
         List<Reader<Long>> readers = new ArrayList<>();
         Producer<Long> producer = null;
         AtomicInteger[] readerReceived = new AtomicInteger[readerCount];
@@ -997,7 +1017,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             for (int i = 0; i < readerCount; i++) {
                 final int readerIdx = i;
                 Reader<Long> r = tlqcnClient.newReader(Schema.INT64)
-                        .topic(topic)
+                        .topic(broadcastTopic)
                         .readerName("reader_" + i)
                         .startMessageId(MessageId.earliest)
                         .readerListener((reader, msg) -> {
@@ -1011,7 +1031,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
 
             Thread.sleep(1000);
             TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "发送 " + totalMsgs + " 条广播消息...");
-            producer = createProducer(topic, Schema.INT64);
+            producer = createProducer(broadcastTopic, Schema.INT64);
             for (long i = 0; i < totalMsgs; i++) {
                 MessageId mid = producer.send(i);
                 TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, totalMsgs, mid, i, "广播发送");
@@ -1031,12 +1051,12 @@ public class FunctionTestServiceImpl implements FunctionTestService {
 
             long duration = System.currentTimeMillis() - start;
             String summary = String.format("广播消费验证%s: 各节点消费分布: %s", allMatch ? "通过" : "未达预期", sb);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.15", "广播消费-全量独立消费", allMatch, summary,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.2", "广播消费-全量独立消费", allMatch, summary,
                     "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.15", "广播消费-全量独立消费", allMatch, duration);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-5.2", "广播消费-全量独立消费", allMatch, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "广播消费测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.15", "广播消费-全量独立消费", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.2", "广播消费-全量独立消费", false,
                     "执行异常: " + e.getMessage(), null);
         } finally {
             for (Reader<Long> r : readers) {
@@ -1047,13 +1067,15 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.23 消息TTL生存时间测试 (创建主题、订阅，设置TTL，发送消息，等待足够时间后再启动相同订阅消费者校验)
+    // 5.7 消息TTL生存时间测试 (创建主题、订阅，设置TTL，发送消息，等待足够时间后再启动相同订阅消费者校验)
     // ====================================================================================
     @Override
     public void messageTtlTest() {
         refreshParams();
         long start = System.currentTimeMillis();
-        String ttlTopic = (topic != null && !topic.isBlank() ? topic : "testTopic7") + "_ttl";
+        String baseTopic = getParamString("topic", topic);
+        String ttlTopic = (baseTopic != null && !baseTopic.isBlank() ? baseTopic : "testTopic7")
+                + (baseTopic != null && baseTopic.endsWith("_ttl") ? "" : "_ttl");
         String subName = "ttl_sub";
         int currentTtlSec = getParamInt("ttlSec", this.ttlSec > 0 ? this.ttlSec : 10);
 
@@ -1061,7 +1083,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         params.put("topic", ttlTopic);
         params.put("subscription", subName);
         params.put("ttlSec", currentTtlSec);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.23", "消息生命周期-TTL生存时间", "messageTtlTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-5.7", "消息生命周期-TTL生存时间", "messageTtlTest", params);
 
         Producer<String> producer = null;
         Consumer<String> consumer = null;
@@ -1142,12 +1164,12 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     : String.format("消息TTL验证异常: 超过 TTL(%d秒)后使用相同订阅<%s>仍消费到消息: %s", currentTtlSec, subName,
                             expiredMsg != null ? expiredMsg.getValue() : "null");
 
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.23", "消息生命周期-TTL生存时间", pass, summary,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.7", "消息生命周期-TTL生存时间", pass, summary,
                     "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.23", "消息生命周期-TTL生存时间", pass, duration);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-5.7", "消息生命周期-TTL生存时间", pass, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "消息TTL测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.23", "消息生命周期-TTL生存时间", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.7", "消息生命周期-TTL生存时间", false,
                     "执行异常: " + e.getMessage(), null);
         } finally {
             TestLogHelper.safeClose(consumer, "TtlConsumer", log, FUNCTION_TEST);
@@ -1156,23 +1178,25 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.20 死信队列测试
+    // 5.6 死信队列测试
     // ====================================================================================
     @Override
     public void deadLetterQueueTest() {
         refreshParams();
         long start = System.currentTimeMillis();
-        String deadLetterTopic = topic + "_DLQ";
+        String baseTopic = getParamString("topic", topic);
+        String dlqSourceTopic = baseTopic + (baseTopic.endsWith("_dlq") ? "" : "_dlq");
+        String deadLetterTopic = dlqSourceTopic + "_DLQ";
         int sendCount = getParamInt("msgNum", 5);
         int maxRedeliverCount = getParamInt("maxRedeliveries", 2);
         Map<String, Object> params = new LinkedHashMap<>();
-        params.put("topic", topic);
+        params.put("topic", dlqSourceTopic);
         params.put("deadLetterTopic", deadLetterTopic);
         params.put("maxRedeliveries", maxRedeliverCount);
         params.put("msgNum", sendCount);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.20", "死信队列-最大重试转入DLQ", "deadLetterQueueTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-5.6", "死信队列-最大重试转入DLQ", "deadLetterQueueTest", params);
 
-        clearAndCreateTopic(topic);
+        clearAndCreateTopic(dlqSourceTopic);
         clearAndCreateTopic(deadLetterTopic);
         Consumer<String> normalConsumer = null;
         Consumer<String> dlqConsumer = null;
@@ -1182,7 +1206,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         try {
             TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "创建业务消费者 (重试上限" + maxRedeliverCount + "次) 和死信队列专属消费者...");
             normalConsumer = tlqcnClient.newConsumer(Schema.STRING)
-                    .topic(topic)
+                    .topic(dlqSourceTopic)
                     .consumerName("normal_consumer")
                     .subscriptionName("normal_sub")
                     .subscriptionType(SubscriptionType.Shared)
@@ -1217,7 +1241,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     .subscribe();
 
             TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "发送 " + sendCount + " 条消息，触发多次消费失败重试...");
-            producer = createProducer(topic, Schema.STRING);
+            producer = createProducer(dlqSourceTopic, Schema.STRING);
             for (int i = 0; i < sendCount; i++) {
                 String payload = "dlq-test-msg-" + i;
                 MessageId sendId = producer.send(payload);
@@ -1235,12 +1259,12 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             String summary = String.format("死信队列验证%s: 发送=%d, 最终转入DLQ=%d/%d",
                     pass ? "通过" : "未达预期", sendCount, dlqReceivedCount.get(), sendCount);
 
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.20", "死信队列-最大重试转入DLQ", pass, summary,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.6", "死信队列-最大重试转入DLQ", pass, summary,
                     "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.20", "死信队列-最大重试转入DLQ", pass, duration);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-5.6", "死信队列-最大重试转入DLQ", pass, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "死信队列测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.20", "死信队列-最大重试转入DLQ", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.6", "死信队列-最大重试转入DLQ", false,
                     "执行异常: " + e.getMessage(), null);
         } finally {
             TestLogHelper.safeClose(normalConsumer, "NormalConsumer", log, FUNCTION_TEST);
@@ -1250,20 +1274,21 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.19 消费重试测试
+    // 5.5 消费重试测试
     // ====================================================================================
     @Override
     public void consumerRetryTest() {
         refreshParams();
         long start = System.currentTimeMillis();
-        String retryTopic = topic + "_consumer_retry";
+        String baseTopic = getParamString("topic", topic);
+        String retryTopic = baseTopic + (baseTopic.endsWith("_consumer_retry") ? "" : "_consumer_retry");
         final int targetSuccessAttempt = getParamInt("maxRetry", 3);
         final long nackDelaySec = getParamLong("nackDelaySec", 2L);
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("topic", retryTopic);
         params.put("maxRetry", targetSuccessAttempt);
         params.put("nackDelaySec", nackDelaySec);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.19", "消费模式-消息重试", "consumerRetryTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-5.5", "消费模式-消息重试", "consumerRetryTest", params);
 
         clearAndCreateTopic(retryTopic);
         Producer<String> producer = null;
@@ -1319,12 +1344,12 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             String summary = String.format("消费重试验证%s: 目标尝试=%d, 实际尝试=%d, 最终成功=%s, 重试停止=%s",
                     pass ? "通过" : "未达预期", targetSuccessAttempt, currentAttempt, success, retryStopped);
 
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.19", "消费模式-消息重试", pass, summary,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.5", "消费模式-消息重试", pass, summary,
                     "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.19", "消费模式-消息重试", pass, duration);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-5.5", "消费模式-消息重试", pass, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "消费重试测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.19", "消费模式-消息重试", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.5", "消费模式-消息重试", false,
                     "执行异常: " + e.getMessage(), null);
         } finally {
             TestLogHelper.safeClose(consumer, "RetryConsumer", log, FUNCTION_TEST);
@@ -1333,32 +1358,34 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.9 单档延迟消息测试
+    // 3.1 单档延迟消息测试
     // ====================================================================================
     @Override
     public void delayMessageTest() {
         refreshParams();
         long start = System.currentTimeMillis();
         long delaySec = getParamLong("delaySec", 5L);
+        String baseTopic = getParamString("topic", topic);
+        String delayTopic = baseTopic + (baseTopic.endsWith("_delay") ? "" : "_delay");
         Map<String, Object> params = new LinkedHashMap<>();
-        params.put("topic", topic);
+        params.put("topic", delayTopic);
         params.put("delaySec", delaySec);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.9", "延迟消息-单档延迟", "delayMessageTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.1", "延迟消息-单档延迟", "delayMessageTest", params);
 
-        clearAndCreateTopic(topic);
+        clearAndCreateTopic(delayTopic);
         Producer<String> producer = null;
         Consumer<String> consumer = null;
         try {
             TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "启动消费者并订阅...");
             consumer = tlqcnClient.newConsumer(Schema.STRING)
-                    .topic(topic)
+                    .topic(delayTopic)
                     .consumerName("delay_consumer")
                     .subscriptionName("delay_sub")
                     .subscriptionType(SubscriptionType.Shared)
                     .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                     .subscribe();
 
-            producer = createProducer(topic, Schema.STRING);
+            producer = createProducer(delayTopic, Schema.STRING);
             TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "发送设定延迟 " + delaySec + " 秒的单档消息...");
             long sendTime = System.currentTimeMillis();
             String delayPayload = "延时消息内容";
@@ -1381,17 +1408,17 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                 boolean pass = diff < 2.0;
                 String summary = String.format("单档延迟验证%s: 设定延迟=%.1fs, 实际耗时=%.2fs, 误差=%.2fs",
                         pass ? "通过" : "未达预期", (double) delaySec, actualDelay, diff);
-                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.9", "延迟消息-单档延迟", pass, summary,
+                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.1", "延迟消息-单档延迟", pass, summary,
                         "耗时: " + duration + "ms");
-                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.9", "延迟消息-单档延迟", pass, duration);
+                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.1", "延迟消息-单档延迟", pass, duration);
             } else {
-                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.9", "延迟消息-单档延迟", false,
+                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.1", "延迟消息-单档延迟", false,
                         "超时未接收到延迟消息", "耗时: " + duration + "ms");
-                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.9", "延迟消息-单档延迟", false, duration);
+                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.1", "延迟消息-单档延迟", false, duration);
             }
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "延迟消息测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.9", "延迟消息-单档延迟", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.1", "延迟消息-单档延迟", false,
                     "执行异常: " + e.getMessage(), null);
         } finally {
             TestLogHelper.safeClose(consumer, "DelayConsumer", log, FUNCTION_TEST);
@@ -1400,13 +1427,14 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.10 多延迟并发测试
+    // 3.2 多延迟并发测试
     // ====================================================================================
     @Override
     public void multiDelayConcurrentTest() {
         refreshParams();
         long start = System.currentTimeMillis();
-        String multiDelayTopic = topic + "_multi_delay";
+        String baseTopic = getParamString("topic", topic);
+        String multiDelayTopic = baseTopic + (baseTopic.endsWith("_multi_delay") ? "" : "_multi_delay");
         String delaysStr = getParamString("delays", "3,6,9");
         int countPerLevel = getParamInt("countPerLevel", 2);
         int[] delayLevelsSec;
@@ -1437,7 +1465,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         params.put("delays", Arrays.toString(delayLevelsSec));
         params.put("countPerLevel", countPerLevel);
         params.put("totalExpected", totalExpected);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.10", "延迟消息-多延迟并发", "multiDelayConcurrentTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.2", "延迟消息-多延迟并发", "multiDelayConcurrentTest", params);
 
         clearAndCreateTopic(multiDelayTopic);
         Producer<String> producer = null;
@@ -1500,12 +1528,12 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             String summary = String.format("多延迟并发验证%s: 期望接收=%d, 实际接收=%d, 时序保序=%s",
                     pass ? "通过" : "未达预期", totalExpected, receivedPayloads.size(), timingCorrect);
 
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.10", "延迟消息-多延迟并发", pass, summary,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.2", "延迟消息-多延迟并发", pass, summary,
                     "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.10", "延迟消息-多延迟并发", pass, duration);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.2", "延迟消息-多延迟并发", pass, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "多延迟并发测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.10", "延迟消息-多延迟并发", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.2", "延迟消息-多延迟并发", false,
                     "执行异常: " + e.getMessage(), null);
         } finally {
             TestLogHelper.safeClose(consumer, "MultiDelayConsumer", log, FUNCTION_TEST);
@@ -1514,32 +1542,34 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.11 定时消息测试 (指定绝对时间)
+    // 8.6 定时消息测试 (指定绝对时间)
     // ====================================================================================
     @Override
     public void scheduledMessageTest() {
         refreshParams();
         long start = System.currentTimeMillis();
         int scheduleDelaySec = getParamInt("scheduleDelaySec", 5);
+        String baseTopic = getParamString("topic", topic);
+        String scheduledTopic = baseTopic + (baseTopic.endsWith("_scheduled") ? "" : "_scheduled");
         Map<String, Object> params = new LinkedHashMap<>();
-        params.put("topic", topic);
+        params.put("topic", scheduledTopic);
         params.put("scheduleDelaySec", scheduleDelaySec);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.11", "定时消息-绝对时间投递", "scheduledMessageTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-8.6", "定时消息-绝对时间投递", "scheduledMessageTest", params);
 
-        clearAndCreateTopic(topic);
+        clearAndCreateTopic(scheduledTopic);
         Producer<String> producer = null;
         Consumer<String> consumer = null;
         try {
             TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "启动消费者...");
             consumer = tlqcnClient.newConsumer(Schema.STRING)
-                    .topic(topic)
+                    .topic(scheduledTopic)
                     .consumerName("scheduled_consumer")
                     .subscriptionName("scheduled_sub")
                     .subscriptionType(SubscriptionType.Shared)
                     .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                     .subscribe();
 
-            producer = createProducer(topic, Schema.STRING);
+            producer = createProducer(scheduledTopic, Schema.STRING);
             LocalDateTime targetTime = LocalDateTime.now().plusSeconds(scheduleDelaySec);
             long targetTimestamp = targetTime.atZone(ZoneId.of("Asia/Shanghai")).toInstant().toEpochMilli();
 
@@ -1566,17 +1596,17 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                 String summary = String.format("定时消息验证%s: 目标时间=%s, 接收时间=%s, 绝对时间误差=%.2fs",
                         pass ? "通过" : "未达预期", targetTime, LocalDateTime.now(), errorSec);
 
-                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.11", "定时消息-绝对时间投递", pass, summary,
+                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-8.6", "定时消息-绝对时间投递", pass, summary,
                         "耗时: " + duration + "ms");
-                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.11", "定时消息-绝对时间投递", pass, duration);
+                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-8.6", "定时消息-绝对时间投递", pass, duration);
             } else {
-                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.11", "定时消息-绝对时间投递", false,
+                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-8.6", "定时消息-绝对时间投递", false,
                         "超时未接收到定时消息", "耗时: " + duration + "ms");
-                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.11", "定时消息-绝对时间投递", false, duration);
+                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-8.6", "定时消息-绝对时间投递", false, duration);
             }
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "定时消息测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.11", "定时消息-绝对时间投递", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-8.6", "定时消息-绝对时间投递", false,
                     "执行异常: " + e.getMessage(), null);
         } finally {
             TestLogHelper.safeClose(consumer, "ScheduledConsumer", log, FUNCTION_TEST);
@@ -1585,24 +1615,26 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.6 全局顺序消息测试
+    // 2.1 全局顺序消息测试
     // ====================================================================================
     @Override
     public void messageOrderTest() {
         refreshParams();
         long start = System.currentTimeMillis();
         int totalMsg = getParamInt("msgNum", 10);
+        String baseTopic = getParamString("topic", topic);
+        String orderTopic = baseTopic + (baseTopic.endsWith("_order") ? "" : "_order");
         Map<String, Object> params = new LinkedHashMap<>();
-        params.put("topic", topic);
+        params.put("topic", orderTopic);
         params.put("msgNum", totalMsg);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.6", "顺序消息-全局严格保序", "messageOrderTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-2.1", "顺序消息-全局严格保序", "messageOrderTest", params);
 
-        clearAndCreateTopic(topic);
+        clearAndCreateTopic(orderTopic);
         Producer<Long> producer = null;
         Consumer<Long> consumer = null;
         try {
             TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "严格单队列顺序发送 0.." + (totalMsg - 1) + " 递增消息...");
-            producer = createProducer(topic, Schema.INT64);
+            producer = createProducer(orderTopic, Schema.INT64);
             for (long i = 0; i < totalMsg; i++) {
                 MessageId mid = producer.send(i);
                 TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, totalMsg, mid, i, "全局顺序提交");
@@ -1610,7 +1642,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
 
             TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "启动 Exclusive 独占单消费者拉取顺序消息...");
             consumer = tlqcnClient.newConsumer(Schema.INT64)
-                    .topic(topic)
+                    .topic(orderTopic)
                     .consumerName("order_consumer")
                     .subscriptionName("order_sub")
                     .subscriptionType(SubscriptionType.Exclusive)
@@ -1641,12 +1673,12 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             String summary = String.format("全局顺序验证%s: 发送=%d, 消费=%d, 接收列表=%s",
                     orderPreserved ? "通过" : "未达预期", totalMsg, receivedList.size(), receivedList);
 
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.6", "顺序消息-全局严格保序", orderPreserved, summary,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-2.1", "顺序消息-全局严格保序", orderPreserved, summary,
                     "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.6", "顺序消息-全局严格保序", orderPreserved, duration);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-2.1", "顺序消息-全局严格保序", orderPreserved, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "全局顺序消息测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.6", "顺序消息-全局严格保序", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-2.1", "顺序消息-全局严格保序", false,
                     "执行异常: " + e.getMessage(), null);
         } finally {
             TestLogHelper.safeClose(consumer, "OrderConsumer", log, FUNCTION_TEST);
@@ -1655,13 +1687,14 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.7 分区顺序消息测试
+    // 2.2 分区顺序消息测试
     // ====================================================================================
     @Override
     public void partitionOrderTest() {
         refreshParams();
         long start = System.currentTimeMillis();
-        String partTopic = topic + "_part_order";
+        String baseTopic = getParamString("topic", topic);
+        String partTopic = baseTopic + (baseTopic.endsWith("_part_order") ? "" : "_part_order");
         int partitions = getParamInt("partitionNum", topicPartitionNum > 0 ? topicPartitionNum : 3);
         String[] keys = new String[] { "orderKey_A", "orderKey_B", "orderKey_C" };
         int msgPerKey = getParamInt("msgPerKey", 10);
@@ -1671,7 +1704,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         params.put("partitionNum", partitions);
         params.put("keys", Arrays.toString(keys));
         params.put("msgPerKey", msgPerKey);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.7", "顺序消息-分区保序", "partitionOrderTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-2.2", "顺序消息-分区保序", "partitionOrderTest", params);
 
         clearAndCreatePartitionedTopic(partTopic, partitions);
         Producer<String> producer = null;
@@ -1736,12 +1769,12 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             String summary = String.format("分区保序验证%s: 总发送=%d, 分区统计=%s, 同Key保序性=%s",
                     pass ? "通过" : "未达预期", totalMsg, countMap, !orderViolated);
 
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.7", "顺序消息-分区保序", pass, summary,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-2.2", "顺序消息-分区保序", pass, summary,
                     "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.7", "顺序消息-分区保序", pass, duration);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-2.2", "顺序消息-分区保序", pass, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "分区顺序测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.7", "顺序消息-分区保序", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-2.2", "顺序消息-分区保序", false,
                     "执行异常: " + e.getMessage(), null);
         } finally {
             TestLogHelper.safeClose(consumer, "PartConsumer", log, FUNCTION_TEST);
@@ -1750,20 +1783,21 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.8 顺序消息失败重试保序测试
+    // 2.3 顺序消息失败重试保序测试
     // ====================================================================================
     @Override
     public void orderMessageRetryTest() {
         refreshParams();
         long start = System.currentTimeMillis();
-        String orderRetryTopic = topic + "_order_retry";
+        String baseTopic = getParamString("topic", topic);
+        String orderRetryTopic = baseTopic + (baseTopic.endsWith("_order_retry") ? "" : "_order_retry");
         int totalMsg = getParamInt("msgNum", 10);
         final long failSeq = getParamLong("failSeq", 3L);
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("topic", orderRetryTopic);
         params.put("msgNum", totalMsg);
         params.put("failSeq", failSeq);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.8", "顺序消息-失败重试保序", "orderMessageRetryTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-2.3", "顺序消息-失败重试保序", "orderMessageRetryTest", params);
 
         clearAndCreateTopic(orderRetryTopic);
         Producer<Long> producer = null;
@@ -1825,12 +1859,12 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             String summary = String.format("顺序重试保序验证%s: 期望条数=%d, 实际成功=%d, 最终成功序列=%s",
                     pass ? "通过" : "未达预期", totalMsg, successfullyProcessedList.size(), successfullyProcessedList);
 
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.8", "顺序消息-失败重试保序", pass, summary,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-2.3", "顺序消息-失败重试保序", pass, summary,
                     "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.8", "顺序消息-失败重试保序", pass, duration);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-2.3", "顺序消息-失败重试保序", pass, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "顺序消息重试测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.8", "顺序消息-失败重试保序", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-2.3", "顺序消息-失败重试保序", false,
                     "执行异常: " + e.getMessage(), null);
         } finally {
             TestLogHelper.safeClose(consumer, "OrderRetryConsumer", log, FUNCTION_TEST);
@@ -1839,7 +1873,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.21 国密通信-SM4数据加密
+    // 6.1 & 6.2 国密通信-SM4数据加密
     // ====================================================================================
     @Override
     public void gmMessageTest() {
@@ -1847,13 +1881,15 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         long start = System.currentTimeMillis();
         String pubKey = getParamString("publicKeyPath", publicKeyPath);
         String priKey = getParamString("privateKeyPath", privateKeyPath);
+        String baseTopic = getParamString("topic", topic);
+        String gmTopic = baseTopic + (baseTopic.endsWith("_gm") ? "" : "_gm");
         Map<String, Object> params = new LinkedHashMap<>();
-        params.put("topic", topic);
+        params.put("topic", gmTopic);
         params.put("publicKeyPath", pubKey);
         params.put("privateKeyPath", priKey);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.21", "国密通信-SM4数据加密", "gmMessageTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-6.1 & 6.2", "国密通信-SM4数据加密", "gmMessageTest", params);
 
-        clearAndCreateTopic(topic);
+        clearAndCreateTopic(gmTopic);
         Producer<String> producer = null;
         Consumer<String> consumer = null;
         try {
@@ -1864,14 +1900,14 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             if (!keysExist) {
                 log.warn(FUNCTION_TEST, "未检测到指定的国密密钥文件: public={}, private={}", pubKey, priKey);
                 log.warn(FUNCTION_TEST, "请配置 application.yml -> public-key-path / private-key-path 后运行完整SM4加解密验证");
-                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.21", "国密通信-SM4数据加密", false,
+                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-6.1 & 6.2", "国密通信-SM4数据加密", false,
                         "缺少有效的国密SM4密钥文件", "路径不存在");
-                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.21", "国密通信-SM4数据加密", false, 0);
+                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-6.1 & 6.2", "国密通信-SM4数据加密", false, 0);
                 return;
             }
 
             consumer = tlqcnClient.newConsumer(Schema.STRING)
-                    .topic(topic)
+                    .topic(gmTopic)
                     .subscriptionName("gmTest")
                     .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                     .messageCrypto(new MessageCryptoGm4Consumer())
@@ -1879,7 +1915,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     .subscribe();
 
             producer = tlqcnClient.newProducer(Schema.STRING)
-                    .topic(topic)
+                    .topic(gmTopic)
                     .addEncryptionKey("key1")
                     .messageCrypto(new MessageCryptoGm4Producer())
                     .cryptoKeyReader(new RawFileKeyReader(pubKey, priKey))
@@ -1901,16 +1937,16 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                 boolean pass = originalPayload.equals(receive.getValue());
                 String summary = String.format("国密SM4加解密验证%s: 明文内容完全吻合: %s",
                         pass ? "通过" : "未达预期", receive.getValue());
-                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.21", "国密通信-SM4数据加密", pass, summary,
+                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-6.1 & 6.2", "国密通信-SM4数据加密", pass, summary,
                         "耗时: " + duration + "ms");
-                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.21", "国密通信-SM4数据加密", pass, duration);
+                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-6.1 & 6.2", "国密通信-SM4数据加密", pass, duration);
             } else {
-                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.21", "国密通信-SM4数据加密", false, "未收到国密消息", "超时");
-                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.21", "国密通信-SM4数据加密", false, duration);
+                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-6.1 & 6.2", "国密通信-SM4数据加密", false, "未收到国密消息", "超时");
+                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-6.1 & 6.2", "国密通信-SM4数据加密", false, duration);
             }
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "国密测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.21", "国密通信-SM4数据加密", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-6.1 & 6.2", "国密通信-SM4数据加密", false,
                     "执行异常: " + e.getMessage(), null);
         } finally {
             TestLogHelper.safeClose(consumer, "GmConsumer", log, FUNCTION_TEST);
@@ -1919,14 +1955,14 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.22 国密通信-TLCP/TLS传输加密
+    // 6.3 国密通信-TLCP/TLS传输加密
     // ====================================================================================
     @Override
     public void gmTlsTest() {
         refreshParams();
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("serviceUrl", serviceUrl);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.22", "国密通信-TLCP/TLS传输加密", "gmTlsTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-6.3", "国密通信-TLCP/TLS传输加密", "gmTlsTest", params);
 
         TestLogHelper.logStep(log, FUNCTION_TEST, 1, 2, "检查服务端国密双证书通道 TLCP/TLS 服务端口...");
         boolean isGmSsl = serviceUrl != null && serviceUrl.startsWith("tlqcn+ssl://");
@@ -1937,54 +1973,58 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                 ? "国密TLCP/TLS传输通道已启用 (tlqcn+ssl)"
                 : "国密TLCP/TLS用例保留桩执行: 需配置 tlqcn+ssl 服务地址与国密双证书环境";
 
-        TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.22", "国密通信-TLCP/TLS传输加密", true, summary, "协议桩验证完成");
-        TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.22", "国密通信-TLCP/TLS传输加密", true, 0);
+        TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-6.3", "国密通信-TLCP/TLS传输加密", true, summary, "协议桩验证完成");
+        TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-6.3", "国密通信-TLCP/TLS传输加密", true, 0);
     }
 
     // ====================================================================================
-    // 3.16 消息优先级测试
+    // 3.20 消息优先级测试
     // ====================================================================================
     @Override
     public void messagePriorityTest() {
         refreshParams();
         long start = System.currentTimeMillis();
         int totalPriority = getParamInt("priorityCount", 3);
+        String baseTopic = getParamString("topic", topic);
+        String priorityTopicPrefix = baseTopic + (baseTopic.endsWith("_pri") ? "" : "_pri");
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("priorityCount", totalPriority);
-        params.put("topicPrefix", topic);
+        params.put("topicPrefix", priorityTopicPrefix);
         params.put("serviceUrl", serviceUrl);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.16", "消息优先级测试-多队列优先级", "messagePriorityTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.20", "消息优先级测试-多队列优先级", "messagePriorityTest", params);
 
         try {
             TestLogHelper.logStep(log, FUNCTION_TEST, 1, 2, "清理并执行绝对优先级模式测试 (高优先级必须先被消费完)...");
             for (int i = 0; i < totalPriority; i++)
-                clearAndCreateTopic(topic + i);
-            PriorityUtil.startTest(totalPriority, topic, serviceUrl, true);
+                clearAndCreateTopic(priorityTopicPrefix + i);
+            PriorityUtil.startTest(totalPriority, priorityTopicPrefix, serviceUrl, true);
 
             TestLogHelper.logStep(log, FUNCTION_TEST, 2, 2, "清理并执行权重轮询优先级模式测试...");
             for (int i = 0; i < totalPriority; i++)
-                clearAndCreateTopic(topic + i);
-            PriorityUtil.startTest(totalPriority, topic, serviceUrl, false);
+                clearAndCreateTopic(priorityTopicPrefix + i);
+            PriorityUtil.startTest(totalPriority, priorityTopicPrefix, serviceUrl, false);
 
             long duration = System.currentTimeMillis() - start;
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.16", "消息优先级测试-多队列优先级", true,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.20", "消息优先级测试-多队列优先级", true,
                     "绝对优先级与权重轮询优先级测试均成功通过", "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.16", "消息优先级测试-多队列优先级", true, duration);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.20", "消息优先级测试-多队列优先级", true, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "消息优先级测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.16", "消息优先级测试-多队列优先级", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.20", "消息优先级测试-多队列优先级", false,
                     "执行异常: " + e.getMessage(), null);
         }
     }
 
     // ====================================================================================
-    // 3.24 容灾自动切换 Failover 测试
+    // 5.1 容灾自动切换 Failover 测试
     // ====================================================================================
     @Override
     public void failoverTest() {
         refreshParams();
         long start = System.currentTimeMillis();
         int sendCount = getParamInt("msgNum", 5);
+        String baseTopic = getParamString("topic", topic);
+        String failoverTopic = baseTopic + (baseTopic.endsWith("_failover") ? "" : "_failover");
 
         String configuredPrimary = null;
         String configuredSecondary = null;
@@ -2002,11 +2042,11 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         }
 
         Map<String, Object> params = new LinkedHashMap<>();
-        params.put("topic", topic);
+        params.put("topic", failoverTopic);
         params.put("msgNum", sendCount);
         params.put("primary", primaryUrl);
         params.put("secondary", secondaryUrl);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.24", "容灾切换-主备集群Failover", "failoverTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-5.1", "容灾切换-主备集群Failover", "failoverTest", params);
 
         Producer<Long> primaryProducer = null;
         Consumer<Long> primaryConsumer = null;
@@ -2019,7 +2059,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             TestLogHelper.logStep(log, FUNCTION_TEST, 1, 4, "构建主备集群 AutoClusterFailover 故障感知提供者并探活主备节点...");
             if (primaryUrl == null || primaryUrl.isBlank()) {
                 log.warn(FUNCTION_TEST, "未配置 primaryUrl，跳过容灾测试");
-                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.24", "容灾切换-主备集群Failover", false,
+                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.1", "容灾切换-主备集群Failover", false,
                         "未配置primary-url", null);
                 return;
             }
@@ -2031,7 +2071,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     secondaryUrl, secondaryAlive ? "正常在线" : "不可达/未配置");
 
             if (!primaryAlive) {
-                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.24", "容灾切换-主备集群Failover", false,
+                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.1", "容灾切换-主备集群Failover", false,
                         "主集群不可达: " + primaryUrl, null);
                 return;
             }
@@ -2051,11 +2091,11 @@ public class FunctionTestServiceImpl implements FunctionTestService {
 
             // 阶段 2: 主集群基准收发验证
             TestLogHelper.logStep(log, FUNCTION_TEST, 2, 4, "阶段1: 主集群通信基准验证 (发送 " + sendCount + " 条)...");
-            clearAndCreateTopic(topic);
+            clearAndCreateTopic(failoverTopic);
             AtomicInteger primaryReceived = new AtomicInteger(0);
 
             primaryConsumer = failoverClient.newConsumer(Schema.INT64)
-                    .topic(topic)
+                    .topic(failoverTopic)
                     .subscriptionType(SubscriptionType.Shared)
                     .subscriptionName("failoverSub")
                     .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
@@ -2070,7 +2110,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     })
                     .subscribe();
 
-            primaryProducer = failoverClient.newProducer(Schema.INT64).topic(topic).create();
+            primaryProducer = failoverClient.newProducer(Schema.INT64).topic(failoverTopic).create();
             for (long i = 0; i < sendCount; i++) {
                 MessageId mid = primaryProducer.send(i);
                 TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, sendCount, mid, i, "主集群发送");
@@ -2096,10 +2136,11 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                 log.info(FUNCTION_TEST, "   [切换确认] 活跃集群已变更为: {}, 切换成功={}", activeAfterSwitch, failoverSwitchPass);
 
                 AtomicInteger secondaryReceived = new AtomicInteger(0);
-                String failoverTopic = topic + "_failover_sec";
+                String failoverSecTopic = failoverTopic + "_sec";
+                clearAndCreateTopic(failoverSecTopic);
                 try {
                     secondaryConsumer = failoverClient.newConsumer(Schema.INT64)
-                            .topic(failoverTopic)
+                            .topic(failoverSecTopic)
                             .subscriptionType(SubscriptionType.Shared)
                             .subscriptionName("failoverSecSub")
                             .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
@@ -2114,7 +2155,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                             })
                             .subscribe();
 
-                    secondaryProducer = failoverClient.newProducer(Schema.INT64).topic(failoverTopic).create();
+                    secondaryProducer = failoverClient.newProducer(Schema.INT64).topic(failoverSecTopic).create();
                     for (long i = 0; i < sendCount; i++) {
                         MessageId mid = secondaryProducer.send(100L + i);
                         TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, sendCount, mid, 100L + i, "备集群故障接管发送");
@@ -2152,12 +2193,12 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                         primaryReceived.get(), sendCount, secondaryUrl);
             }
 
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.24", "容灾切换-主备集群Failover", pass, summary,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.1", "容灾切换-主备集群Failover", pass, summary,
                     "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.24", "容灾切换-主备集群Failover", pass, duration);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-5.1", "容灾切换-主备集群Failover", pass, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "容灾测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.24", "容灾切换-主备集群Failover", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.1", "容灾切换-主备集群Failover", false,
                     "执行异常: " + e.getMessage(), null);
         } finally {
             TestLogHelper.safeClose(primaryProducer, "PrimaryProducer", log, FUNCTION_TEST);
@@ -2206,19 +2247,21 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.13 事务消息测试 (Commit 提交)
+    // 3.11 事务消息测试 (Commit 提交)
     // ====================================================================================
     @Override
     public void transactionTest() {
         refreshParams();
         long start = System.currentTimeMillis();
-        String inputTopic = topic + "_tx_in";
-        String outputTopicOne = topic + "_tx_out1";
-        String outputTopicTwo = topic + "_tx_out2";
+        String baseTopic = getParamString("topic", topic);
+        String txBase = baseTopic + (baseTopic.endsWith("_tx") ? "" : "_tx");
+        String inputTopic = txBase + "_in";
+        String outputTopicOne = txBase + "_out1";
+        String outputTopicTwo = txBase + "_out2";
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("inputTopic", inputTopic);
         params.put("outputTopics", outputTopicOne + ", " + outputTopicTwo);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.13", "事务消息-二阶段提交Commit", "transactionTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.11", "事务消息-二阶段提交Commit", "transactionTest", params);
 
         clearAndCreateTopic(inputTopic);
         clearAndCreateTopic(outputTopicOne);
@@ -2284,12 +2327,12 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             String summary = String.format("事务Commit验证%s: Output1收到=%s, Output2收到=%s",
                     pass ? "通过" : "未达预期", out1Msg != null, out2Msg != null);
 
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.13", "事务消息-二阶段提交Commit", pass, summary,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.11", "事务消息-二阶段提交Commit", pass, summary,
                     "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.13", "事务消息-二阶段提交Commit", pass, duration);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.11", "事务消息-二阶段提交Commit", pass, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "事务Commit测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.13", "事务消息-二阶段提交Commit", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.11", "事务消息-二阶段提交Commit", false,
                     "执行异常: " + e.getMessage(), null);
         } finally {
             TestLogHelper.safeClose(inProd, "InProducer", log, FUNCTION_TEST);
@@ -2309,7 +2352,8 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     public void transactionRollbackTest() {
         refreshParams();
         long start = System.currentTimeMillis();
-        String txTopic = topic + "_tx_rollback";
+        String baseTopic = getParamString("topic", topic);
+        String txTopic = baseTopic + (baseTopic.endsWith("_tx_rollback") ? "" : "_tx_rollback");
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("topic", txTopic);
         TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.12", "事务消息-事务回滚Abort", "transactionRollbackTest", params);
@@ -2369,7 +2413,8 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     public void messageIdempotentTest() {
         refreshParams();
         long start = System.currentTimeMillis();
-        String idempotentTopic = topic + "_idempotent";
+        String baseTopic = getParamString("topic", topic);
+        String idempotentTopic = baseTopic + (baseTopic.endsWith("_idempotent") ? "" : "_idempotent");
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("topic", idempotentTopic);
         TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.26", "消息可靠性-业务幂等去重", "messageIdempotentTest", params);
@@ -2453,7 +2498,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.5 批量发送测试
+    // 3.13 批量发送测试
     // ====================================================================================
     @Override
     public void batchSendTest() {
@@ -2474,11 +2519,12 @@ public class FunctionTestServiceImpl implements FunctionTestService {
 
     private void batchSendTest(int batchSize) {
         long start = System.currentTimeMillis();
-        String batchTopic = topic + "_batch_" + batchSize;
+        String baseTopic = getParamString("topic", topic);
+        String batchTopic = baseTopic + (baseTopic.endsWith("_batch") ? "" : "_batch") + "_" + batchSize;
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("batchTopic", batchTopic);
         params.put("batchSize", batchSize);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.5", "批量发送-聚合投递 (Size: " + batchSize + ")",
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.13", "批量发送-聚合投递 (Size: " + batchSize + ")",
                 "batchSendTest", params);
 
         clearAndCreateTopic(batchTopic);
@@ -2526,13 +2572,13 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             String summary = String.format("批量发送验证%s: 批量大小=%d, 发送耗时=%dms, 消费全量接收=%d/%d",
                     pass ? "通过" : "未达预期", batchSize, sendDuration, receiveCount.get(), batchSize);
 
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.5", "批量发送-聚合投递 (Size: " + batchSize + ")", pass,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.13", "批量发送-聚合投递 (Size: " + batchSize + ")", pass,
                     summary, "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.5", "批量发送-聚合投递 (Size: " + batchSize + ")", pass,
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.13", "批量发送-聚合投递 (Size: " + batchSize + ")", pass,
                     duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "批量发送测试异常: {}", e.getMessage());
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.5", "批量发送-聚合投递", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.13", "批量发送-聚合投递", false,
                     "执行异常: " + e.getMessage(), null);
         } finally {
             TestLogHelper.safeClose(batchConsumer, "BatchConsumer", log, FUNCTION_TEST);
@@ -2541,18 +2587,19 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.14 手动确认-ACK/NACK测试
+    // 3.17 手动确认-ACK/NACK测试
     // ====================================================================================
     @Override
     public void manualAckTest() {
         refreshParams();
         long start = System.currentTimeMillis();
-        String manualTopic = topic + "_manual_ack";
+        String baseTopic = getParamString("topic", topic);
+        String manualTopic = baseTopic + (baseTopic.endsWith("_manual_ack") ? "" : "_manual_ack");
         final int nackRedeliveryDelaySec = getParamInt("nackDelaySec", 3);
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("topic", manualTopic);
         params.put("nackDelaySec", nackRedeliveryDelaySec);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.14", "手动确认-ACK/NACK机制", "manualAckTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.17", "手动确认-ACK/NACK机制", "manualAckTest", params);
 
         clearAndCreateTopic(manualTopic);
         Producer<String> producer = null;
@@ -2615,12 +2662,12 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             String summary = String.format("手动确认验证%s: 阶段1(ACK删除)=%s, 阶段2(NACK重入队)=%s",
                     pass ? "通过" : "未达预期", phase1Pass, phase2Pass);
 
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.14", "手动确认-ACK/NACK机制", pass, summary,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.17", "手动确认-ACK/NACK机制", pass, summary,
                     "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.14", "手动确认-ACK/NACK机制", pass, duration);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.17", "手动确认-ACK/NACK机制", pass, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "手动ACK测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.14", "手动确认-ACK/NACK机制", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.17", "手动确认-ACK/NACK机制", false,
                     "执行异常: " + e.getMessage(), null);
         } finally {
             TestLogHelper.safeClose(consumer, "ManualConsumer", log, FUNCTION_TEST);
@@ -2629,20 +2676,21 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.27 动态订阅-自动删除订阅测试
+    // 3.18 动态订阅-自动删除订阅测试
     // ====================================================================================
     @Override
     public void autoDeleteSubTest() {
         refreshParams();
         long start = System.currentTimeMillis();
-        String autoDeleteTopic = topic + "_auto_delete_sub";
+        String baseTopic = getParamString("topic", topic);
+        String autoDeleteTopic = baseTopic + (baseTopic.endsWith("_auto_delete_sub") ? "" : "_auto_delete_sub");
         final String nonDurableSub = "auto_delete_nondurable_sub";
         final String durableSub = "auto_delete_durable_sub";
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("topic", autoDeleteTopic);
         params.put("nonDurableSub", nonDurableSub);
         params.put("durableSub", durableSub);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.27", "动态订阅-自动删除订阅", "autoDeleteSubTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.18", "动态订阅-自动删除订阅", "autoDeleteSubTest", params);
 
         clearAndCreateTopic(autoDeleteTopic);
         try {
@@ -2695,29 +2743,30 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             String summary = String.format("自动删除订阅验证%s: NonDurable自动删除=%s, Durable持久保留=%s",
                     pass ? "通过" : "未达预期", phase1Pass, phase2Pass);
 
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.27", "动态订阅-自动删除订阅", pass, summary,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.18", "动态订阅-自动删除订阅", pass, summary,
                     "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.27", "动态订阅-自动删除订阅", pass, duration);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.18", "动态订阅-自动删除订阅", pass, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "自动删除订阅测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.27", "动态订阅-自动删除订阅", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.18", "动态订阅-自动删除订阅", false,
                     "执行异常: " + e.getMessage(), null);
         }
     }
 
     // ====================================================================================
-    // 3.28 消息超长拒绝测试
+    // 3.5 消息超长拒绝测试
     // ====================================================================================
     @Override
     public void maxMessageSizeRejectTest() {
         refreshParams();
         long start = System.currentTimeMillis();
-        String sizeTopic = topic + "_max_msg_size";
+        String baseTopic = getParamString("topic", topic);
+        String sizeTopic = baseTopic + (baseTopic.endsWith("_max_msg_size") ? "" : "_max_msg_size");
         final int maxMessageSize = getParamInt("maxSizeByte", 1024);
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("topic", sizeTopic);
         params.put("maxSizeByte", maxMessageSize);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.28", "消息超长拒绝-阈值防护", "maxMessageSizeRejectTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.5", "消息超长拒绝-阈值防护", "maxMessageSizeRejectTest", params);
 
         clearAndCreateTopic(sizeTopic);
         Producer<byte[]> producer = null;
@@ -2767,12 +2816,12 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             String summary = String.format("消息超长拒绝验证%s (阈值=%dB): 合规发送(%dB)=%s, 超限拦截(%dB)=%s, 异常恢复(64B)=%s",
                     pass ? "通过" : "未达预期", maxMessageSize, okSize, phase1Pass, overSize, phase2Pass, phase3Pass);
 
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.28", "消息超长拒绝-阈值防护", pass, summary,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.5", "消息超长拒绝-阈值防护", pass, summary,
                     "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.28", "消息超长拒绝-阈值防护", pass, duration);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.5", "消息超长拒绝-阈值防护", pass, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "消息超长拒绝测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.28", "消息超长拒绝-阈值防护", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.5", "消息超长拒绝-阈值防护", false,
                     "执行异常: " + e.getMessage(), null);
         } finally {
             TestLogHelper.safeClose(producer, "MaxMsgSizeProducer", log, FUNCTION_TEST);
@@ -2784,13 +2833,14 @@ public class FunctionTestServiceImpl implements FunctionTestService {
     }
 
     // ====================================================================================
-    // 3.25 背压机制测试 (高压生产内存不OOM)
+    // 5.3 背压机制测试 (高压生产内存不OOM)
     // ====================================================================================
     @Override
     public void backpressureTest() {
         refreshParams();
         long start = System.currentTimeMillis();
-        String bpTopic = topic + "_backpressure";
+        String baseTopic = getParamString("topic", topic);
+        String bpTopic = baseTopic + (baseTopic.endsWith("_backpressure") ? "" : "_backpressure");
         clearAndCreateTopic(bpTopic);
 
         TlqcnProperties.BackpressureTestConfig bpCfg = tlqcnProperties.getFunctionTestConfig()
@@ -2820,7 +2870,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         params.put("msgSize", msgSize);
         params.put("testDurationMs", testDurationMs);
         params.put("slowConsumeSleepMs", slowConsumeSleepMs);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.25", "背压机制-高压生产内存不OOM", "backpressureTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-5.3", "背压机制-高压生产内存不OOM", "backpressureTest", params);
 
         MemoryMXBean memoryMXBean = ManagementFactory.getMemoryMXBean();
         long baselineHeap = memoryMXBean.getHeapMemoryUsage().getUsed();
@@ -2957,11 +3007,11 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             String detail = String.format("发送成功=%d, 消费处理=%d, 基线堆=%dMB, 峰值堆=%dMB",
                     success, consumed, baselineHeap / (1024 * 1024), peak / (1024 * 1024));
 
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.25", "背压机制-高压生产内存不OOM", pass, summary, detail);
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.25", "背压机制-高压生产内存不OOM", pass, duration);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.3", "背压机制-高压生产内存不OOM", pass, summary, detail);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-5.3", "背压机制-高压生产内存不OOM", pass, duration);
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "背压测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.25", "背压机制-高压生产内存不OOM", false,
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.3", "背压机制-高压生产内存不OOM", false,
                     "执行异常: " + e.getMessage(), null);
         } finally {
             running.set(false);

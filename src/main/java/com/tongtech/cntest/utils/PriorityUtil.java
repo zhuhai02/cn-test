@@ -42,7 +42,7 @@ public class PriorityUtil {
         params.put("mode", modeName);
         params.put("topicPrefix", topicPrefix);
 
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.16", "消息优先级测试 - " + modeName, "PriorityUtil.startTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.20", "消息优先级测试 - " + modeName, "PriorityUtil.startTest", params);
 
         try {
             TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "初始化各优先级队列的 Producer 与 Consumer...");
@@ -112,8 +112,8 @@ public class PriorityUtil {
                     modeName, totalMessages, totalMessages - remainingMessages, priorityCountMap);
             String detail = String.format("耗时: %dms, 完整性: %s, 保序性: %s", duration, countMatch, orderValid);
 
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.16", "消息优先级测试 - " + modeName, pass, summary, detail);
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.16", "消息优先级测试 - " + modeName, pass, duration);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.20", "消息优先级测试 - " + modeName, pass, summary, detail);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.20", "消息优先级测试 - " + modeName, pass, duration);
         } finally {
             cleanup();
         }

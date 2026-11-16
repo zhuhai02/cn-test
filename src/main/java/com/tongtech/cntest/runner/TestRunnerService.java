@@ -327,6 +327,9 @@ public class TestRunnerService {
                 if (overrideParams.containsKey("logInterval")) {
                     try { perf.setLogInterval(Long.parseLong(String.valueOf(overrideParams.get("logInterval")))); } catch (Exception ignored) {}
                 }
+                if (overrideParams.containsKey("s2cRtThresholdMs")) {
+                    try { perf.setS2cRtThresholdMs(Double.parseDouble(String.valueOf(overrideParams.get("s2cRtThresholdMs")))); } catch (Exception ignored) {}
+                }
             }
             perfTestService.refreshParams();
         } else {
@@ -462,8 +465,12 @@ public class TestRunnerService {
             perfTestService.txPerfTest(producerNum, consumerNum, topicPartitionNum,
                     msgSize, perProducerThreadNum, consumeAfterSend, syncAck);
         } else if (mode == 3) {
+            double defaultThreshold = (c.getS2cRtThresholdMs() > 0) ? c.getS2cRtThresholdMs()
+                    : ((tlqcnProperties.getPerfParamConfigs() != null && tlqcnProperties.getPerfParamConfigs().getS2cRtThresholdMs() > 0)
+                    ? tlqcnProperties.getPerfParamConfigs().getS2cRtThresholdMs() : 15.0);
+            double s2cThreshold = getDouble(params, "s2cRtThresholdMs", defaultThreshold);
             perfTestService.s2cPerfTest(producerNum, consumerNum, topicPartitionNum,
-                    msgSize, perProducerThreadNum, consumeAfterSend, syncAck);
+                    msgSize, perProducerThreadNum, consumeAfterSend, syncAck, s2cThreshold);
         }
     }
 
@@ -471,6 +478,15 @@ public class TestRunnerService {
         if (params == null || !params.containsKey(key)) return defaultVal;
         try {
             return Integer.parseInt(String.valueOf(params.get(key)).trim());
+        } catch (Exception e) {
+            return defaultVal;
+        }
+    }
+
+    private double getDouble(Map<String, Object> params, String key, double defaultVal) {
+        if (params == null || !params.containsKey(key)) return defaultVal;
+        try {
+            return Double.parseDouble(String.valueOf(params.get(key)).trim());
         } catch (Exception e) {
             return defaultVal;
         }
@@ -755,6 +771,12 @@ public class TestRunnerService {
                     p.put("topicPartitionNum", pc.getTopicPartitionNum());
                     p.put("msgSize", pc.getMsgSize());
                     p.put("perProducerThreadNum", pc.getPerProducerThreadNum());
+                }
+                if ("perfS2cTest".equals(caseKey)) {
+                    double threshold = (tlqcnProperties.getPerfParamConfigs() != null
+                            && tlqcnProperties.getPerfParamConfigs().getS2cRtThresholdMs() > 0)
+                            ? tlqcnProperties.getPerfParamConfigs().getS2cRtThresholdMs() : 15.0;
+                    p.put("s2cRtThresholdMs", threshold);
                 }
                 break;
 

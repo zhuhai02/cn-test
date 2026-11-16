@@ -200,6 +200,7 @@ public class TestConfigController {
                 if (src.getTopic() != null && !src.getTopic().isBlank()) target.setTopic(src.getTopic().trim());
                 if (src.getTestTimePerCase() > 0) target.setTestTimePerCase(src.getTestTimePerCase());
                 if (src.getLogInterval() > 0) target.setLogInterval(src.getLogInterval());
+                if (src.getS2cRtThresholdMs() > 0) target.setS2cRtThresholdMs(src.getS2cRtThresholdMs());
             }
         }
 
@@ -406,6 +407,9 @@ public class TestConfigController {
             if (perf.getTopic() != null) updates.put("tlqcn.perf-param-configs.topic", perf.getTopic());
             updates.put("tlqcn.perf-param-configs.test-time-per-case", String.valueOf(perf.getTestTimePerCase()));
             updates.put("tlqcn.perf-param-configs.log-interval", String.valueOf(perf.getLogInterval()));
+            if (perf.getS2cRtThresholdMs() > 0) {
+                updates.put("tlqcn.perf-param-configs.s2c-rt-threshold-ms", String.valueOf(perf.getS2cRtThresholdMs()));
+            }
         }
 
         // 查找并更新源码与运行时的 application.yml

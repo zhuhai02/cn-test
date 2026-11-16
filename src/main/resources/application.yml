@@ -7,19 +7,19 @@ spring:
 tlqcn:
   client:
     # TLQ-CN 集群连接地址（基于 pulsar/tlqcn 协议）
-    service-url: tlqcn://10.10.22.136:6650
+    service-url: tlqcn://10.10.22.133:33054
     # TLQ-CN HTTP 服务管理地址（用于 TlqcnAdmin 创建/清理/查询 Topic）
-    service-http-url: http://10.10.22.136:8080
+    service-http-url: http://10.10.22.133:30857
     # 客户端鉴权配置
     authentication:
       enabled: false
       token:
     # 主备集群容灾自动切换配置（对应 POC 5.1）
     failover-config:
-      primary-url: tlqcn://10.10.22.133:6650
-      primary-http-url: http://10.10.22.133:8080
-      secondary-url: tlqcn://10.10.22.136:6650
-      secondary-http-url: http://10.10.22.136:8080
+      primary-url: tlqcn://10.10.22.133:27294
+      primary-http-url: http://10.10.22.133:22817
+      secondary-url: tlqcn://10.10.22.133:33054
+      secondary-http-url: http://10.10.22.133:30857
       delay: 30
       switch-back-delay: 60
       check-interval: 2000
@@ -262,6 +262,10 @@ tlqcn:
     enable-perf-sync-test: true
     # [POC 9.1] 纯普通消息异步压测开关
     enable-perf-async-test: true
+    # [POC 9.3] 端到端生产到消费时延压测开关（采集 Avg/P99 RT 验证 <15ms 达标值）
+    enable-perf-s2c-test: true
+    # [POC 9.3] S2C 端到端时延达标判定红线阈值（毫秒，默认 15.0ms）
+    s2c-rt-threshold-ms: 15.0
     # [POC 9.5] 事务消息性能压测开关（采集吞吐量与 Avg/P99 提交时延）
     enable-perf-tx-test: false
     # 批量发布最大延迟（毫秒）

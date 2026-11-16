@@ -775,7 +775,7 @@
   <!-- 顶部导航栏 -->
   <header>
     <div class="brand">
-      <h1>TLQ-CN 云原生消息中间件测试平台</h1>
+      <h1>TLQ-CN 云原生消息中间件测试工具</h1>
       <span class="badge-env" id="envBadge">连接就绪</span>
     </div>
     <div class="header-actions">
@@ -1000,7 +1000,8 @@
       boundPattern: '绑定通配符模式',
       publishRoutingKey: '实际发布路由键',
       url: '连接地址 (URL)',
-      testTimePerCase: '单轮压测时长(ms)'
+      testTimePerCase: '单轮压测时长(ms)',
+      s2cRtThresholdMs: 'S2C时延达标阈值(ms)'
     };
 
     // 初始化加载
@@ -1194,7 +1195,8 @@
             { label: '集群服务地址 (Service URL)', value: c.client?.serviceUrl || '未配置' },
             { label: '压测目标主题 (Topic)', value: c.perfParamConfigs?.topic || 'perf_topic' },
             { label: '单轮执行时长', value: ((c.perfParamConfigs?.testTimePerCase || 600000) / 1000) + ' 秒' },
-            { label: '指标采样间隔', value: ((c.perfParamConfigs?.logInterval || 10000) / 1000) + ' 秒' }
+            { label: '指标采样间隔', value: ((c.perfParamConfigs?.logInterval || 10000) / 1000) + ' 秒' },
+            { label: 'S2C时延达标阈值', value: (c.perfParamConfigs?.s2cRtThresholdMs ?? 15.0) + ' ms' }
           ];
           break;
 
@@ -1492,6 +1494,10 @@
               <label>指标日志采样间隔 (ms)</label>
               <input type="number" id="cfg-perf-logInterval" value="${perf.logInterval ?? 10000}">
             </div>
+            <div class="form-item">
+              <label>S2C 端到端时延达标阈值 (ms)</label>
+              <input type="number" step="0.1" id="cfg-perf-s2cThreshold" value="${perf.s2cRtThresholdMs ?? 15.0}">
+            </div>
           </div>
         </div>
 
@@ -1561,6 +1567,8 @@
         state.config.perfParamConfigs.topic = document.getElementById('cfg-perf-topic').value.trim();
         state.config.perfParamConfigs.testTimePerCase = parseInt(document.getElementById('cfg-perf-duration').value) || 600000;
         state.config.perfParamConfigs.logInterval = parseInt(document.getElementById('cfg-perf-logInterval').value) || 10000;
+        const elS2c = document.getElementById('cfg-perf-s2cThreshold');
+        if (elS2c) state.config.perfParamConfigs.s2cRtThresholdMs = parseFloat(elS2c.value) || 15.0;
 
         showToast('正在保存配置并应用至集群连接与 application.yml ...');
         const res = await fetch('/api/config', {

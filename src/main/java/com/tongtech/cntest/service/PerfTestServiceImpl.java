@@ -94,6 +94,8 @@ public class PerfTestServiceImpl implements PerfTestService {
     private long logInterval = 5000;
     private long caseInterval = 2000;
     private long closeTime = 2000;
+    private double s2cRtThresholdMs = 15.0;
+    private volatile double currentS2cThresholdMs = 15.0;
 
     private final ExecutorService perfTestExecutorService;
     private final TlqcnProperties tlqcnProperties;
@@ -129,6 +131,10 @@ public class PerfTestServiceImpl implements PerfTestService {
             this.logInterval = c.getLogInterval();
             this.caseInterval = c.getCaseInterval();
             this.closeTime = c.getCloseTime();
+            if (c.getS2cRtThresholdMs() > 0) {
+                this.s2cRtThresholdMs = c.getS2cRtThresholdMs();
+                this.currentS2cThresholdMs = c.getS2cRtThresholdMs();
+            }
         }
         if (tlqcnProperties != null && tlqcnProperties.getClient() != null) {
             String newServiceUrl = tlqcnProperties.getClient().getServiceUrl();
@@ -632,7 +638,13 @@ public class PerfTestServiceImpl implements PerfTestService {
                     double s2cAvgMs = (double) totalS2cNs / s2cLatList.size() / 1_000_000.0;
                     int s2cP99Idx = (int) Math.min(s2cLatList.size() - 1, Math.ceil(s2cLatList.size() * 0.99) - 1);
                     double s2cP99Ms = s2cLatList.get(Math.max(0, s2cP99Idx)) / 1_000_000.0;
-                    String targetTag = (s2cP99Ms < 15.0 && s2cAvgMs < 15.0) ? "PASS(<15ms)" : "WARN(>=15ms)";
+                    double th = currentS2cThresholdMs > 0 ? currentS2cThresholdMs : s2cRtThresholdMs;
+                    if (th <= 0) {
+                        th = 15.0;
+                    }
+                    String targetTag = (s2cP99Ms < th && s2cAvgMs < th)
+                            ? String.format("PASS(<%.1fms)", th)
+                            : String.format("WARN(>=%.1fms)", th);
                     s2cRtInfo = String.format(" --- 端到端 Avg RT: %.2f ms --- 端到端 P99 RT: %.2f ms (%s)",
                             s2cAvgMs, s2cP99Ms, targetTag);
                 }
@@ -707,9 +719,10 @@ public class PerfTestServiceImpl implements PerfTestService {
                         config.getMsgSize(), config.getPerProducerThreadNum(), config.isConsumeAfterSend(),
                         config.isSyncAck());
             } else if (testMode == 3) {
+                double threshold = config.getS2cRtThresholdMs() > 0 ? config.getS2cRtThresholdMs() : this.s2cRtThresholdMs;
                 s2cPerfTest(config.getProducerNum(), config.getConsumerNum(), config.getTopicPartitionNum(),
                         config.getMsgSize(), config.getPerProducerThreadNum(), config.isConsumeAfterSend(),
-                        config.isSyncAck());
+                        config.isSyncAck(), threshold);
             }
             try {
                 Thread.sleep(Math.min(caseInterval > 0 ? caseInterval : 2000, 5000));
@@ -1149,7 +1162,15 @@ public class PerfTestServiceImpl implements PerfTestService {
     @Override
     public void s2cPerfTest(int producerNum, int consumerNum, int topicPartitionNum, int msgSize,
                             int perProducerThreadNum, boolean consumeAfterSend, boolean syncAck) {
+        s2cPerfTest(producerNum, consumerNum, topicPartitionNum, msgSize, perProducerThreadNum, consumeAfterSend, syncAck, this.s2cRtThresholdMs);
+    }
+
+    @Override
+    public void s2cPerfTest(int producerNum, int consumerNum, int topicPartitionNum, int msgSize,
+                            int perProducerThreadNum, boolean consumeAfterSend, boolean syncAck, double s2cRtThresholdMs) {
         refreshParams();
+        double effectiveThreshold = s2cRtThresholdMs > 0 ? s2cRtThresholdMs : (this.s2cRtThresholdMs > 0 ? this.s2cRtThresholdMs : 15.0);
+        this.currentS2cThresholdMs = effectiveThreshold;
         long testStartTime = System.currentTimeMillis();
         long testTime = this.testTimePerCase > 0 ? this.testTimePerCase : 10000;
         int actualProducerNum = Math.max(1, producerNum);
@@ -1175,7 +1196,8 @@ public class PerfTestServiceImpl implements PerfTestService {
         params.put("testTimePerCase", testTime);
         params.put("consumeAfterSend", false);
         params.put("syncAck", syncAck);
-        params.put("rtTarget", "<15ms");
+        params.put("s2cRtThresholdMs", effectiveThreshold);
+        params.put("rtTarget", "<" + effectiveThreshold + "ms");
 
         // 同时输出至生产与消费两份专属日志文件
         logPerfCaseStart("POC-9.3", "性能基准压测-端到端生产到消费时延", "s2cPerfTest", params);
@@ -1246,6 +1268,7 @@ public class PerfTestServiceImpl implements PerfTestService {
             closeProducers(activeProducers);
             closeConsumers(activeConsumers);
             stopMetricsReporter();
+            this.currentS2cThresholdMs = this.s2cRtThresholdMs;
         }
 
         long totalTestDuration = System.currentTimeMillis() - testStartTime;
@@ -1278,7 +1301,7 @@ public class PerfTestServiceImpl implements PerfTestService {
             finalS2cP99Ms = allS2cList.get(Math.max(0, p99Idx)) / 1_000_000.0;
         }
 
-        boolean rtCompliant = (totalConsumed > 0) && (finalS2cP99Ms < 15.0) && (finalS2cAvgMs < 15.0);
+        boolean rtCompliant = (totalConsumed > 0) && (finalS2cP99Ms < effectiveThreshold) && (finalS2cAvgMs < effectiveThreshold);
         boolean pass = !isClientFailed.get() && (totalProduced > 0) && (sendFails == 0) && (totalConsumed > 0) && rtCompliant;
 
         String summary;
@@ -1286,13 +1309,13 @@ public class PerfTestServiceImpl implements PerfTestService {
             summary = String.format("端到端时延压测因客户端异常提前终止: 总生产=%d条, 发送失败=%d条, 总消费=%d条",
                     totalProduced, sendFails, totalConsumed);
         } else {
-            summary = String.format("端到端时延压测完成: 总生产=%d条, 发送失败=%d条, 总消费=%d条, 端到端Avg RT=%.2f ms, 端到端P99 RT=%.2f ms, 对标POC 9.3(<15ms)判定=%s, 生产均值TPS=%.1f msg/s, 消费均值TPS=%.1f msg/s",
-                    totalProduced, sendFails, totalConsumed, finalS2cAvgMs, finalS2cP99Ms, rtCompliant ? "PASS(达标)" : "FAIL(超标)",
+            summary = String.format("端到端时延压测完成: 总生产=%d条, 发送失败=%d条, 总消费=%d条, 端到端Avg RT=%.2f ms, 端到端P99 RT=%.2f ms, 对标POC 9.3(<%.1fms)判定=%s, 生产均值TPS=%.1f msg/s, 消费均值TPS=%.1f msg/s",
+                    totalProduced, sendFails, totalConsumed, finalS2cAvgMs, finalS2cP99Ms, effectiveThreshold, rtCompliant ? "PASS(达标)" : "FAIL(超标)",
                     produceTps, consumeTps);
         }
-        String detail = String.format("实测生产时长=%.1fs, 实测消费时长=%.1fs, 生产者=%d(线程/实例=%d), 消费者=%d, 单包大小=%dB, 判定标准: 端到端 Avg/P99 RT < 15ms",
+        String detail = String.format("实测生产时长=%.1fs, 实测消费时长=%.1fs, 生产者=%d(线程/实例=%d), 消费者=%d, 单包大小=%dB, 判定标准: 端到端 Avg/P99 RT < %.1fms",
                 produceDurationSec, consumeDurationSec, actualProducerNum, threadsPerProducer, actualConsumerNum,
-                payloadSize);
+                payloadSize, effectiveThreshold);
 
         logPerfVerdict("POC-9.3", "性能基准压测-端到端生产到消费时延", pass, summary, detail);
         logPerfCaseEnd("POC-9.3", "性能基准压测-端到端生产到消费时延", pass, totalTestDuration);

@@ -999,7 +999,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                 Reader<Long> r = tlqcnClient.newReader(Schema.INT64)
                         .topic(topic)
                         .readerName("reader_" + i)
-                        .startMessageId(MessageId.latest)
+                        .startMessageId(MessageId.earliest)
                         .readerListener((reader, msg) -> {
                             int c = readerReceived[readerIdx].incrementAndGet();
                             TestLogHelper.logReceive(log, FUNCTION_TEST, c, totalMsgs, "reader_" + readerIdx,
@@ -1009,6 +1009,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                 readers.add(r);
             }
 
+            Thread.sleep(1000);
             TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "发送 " + totalMsgs + " 条广播消息...");
             producer = createProducer(topic, Schema.INT64);
             for (long i = 0; i < totalMsgs; i++) {
@@ -1792,7 +1793,7 @@ public class FunctionTestServiceImpl implements FunctionTestService {
 
             long deadline = System.currentTimeMillis() + 30_000;
             while (successfullyProcessedList.size() < totalMsg && System.currentTimeMillis() < deadline) {
-                Message<Long> msg = consumer.receive();
+                Message<Long> msg = consumer.receive(5, TimeUnit.SECONDS);
                 if (msg == null)
                     continue;
 
@@ -2223,19 +2224,25 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         clearAndCreateTopic(outputTopicOne);
         clearAndCreateTopic(outputTopicTwo);
         TlqcnClient client = null;
+        Producer<String> inProd = null;
+        Producer<String> out1Prod = null;
+        Producer<String> out2Prod = null;
+        Consumer<String> inCons = null;
+        Consumer<String> out1Cons = null;
+        Consumer<String> out2Cons = null;
         try {
             TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "构建启用事务能力的客户端与收发端...");
             client = TlqcnClient.builder().serviceUrl(serviceUrl).enableTransaction(true).build();
 
-            Producer<String> inProd = client.newProducer(Schema.STRING).topic(inputTopic).create();
-            Producer<String> out1Prod = client.newProducer(Schema.STRING).topic(outputTopicOne).create();
-            Producer<String> out2Prod = client.newProducer(Schema.STRING).topic(outputTopicTwo).create();
+            inProd = client.newProducer(Schema.STRING).topic(inputTopic).create();
+            out1Prod = client.newProducer(Schema.STRING).topic(outputTopicOne).create();
+            out2Prod = client.newProducer(Schema.STRING).topic(outputTopicTwo).create();
 
-            Consumer<String> inCons = client.newConsumer(Schema.STRING).subscriptionName("sub").topic(inputTopic)
+            inCons = client.newConsumer(Schema.STRING).subscriptionName("sub").topic(inputTopic)
                     .subscribe();
-            Consumer<String> out1Cons = client.newConsumer(Schema.STRING).subscriptionName("sub").topic(outputTopicOne)
+            out1Cons = client.newConsumer(Schema.STRING).subscriptionName("sub").topic(outputTopicOne)
                     .subscribe();
-            Consumer<String> out2Cons = client.newConsumer(Schema.STRING).subscriptionName("sub").topic(outputTopicTwo)
+            out2Cons = client.newConsumer(Schema.STRING).subscriptionName("sub").topic(outputTopicTwo)
                     .subscribe();
 
             TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "发送源消息，开启事务，在事务中生产输出消息并确认输入消息...");
@@ -2280,7 +2287,11 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.13", "事务消息-二阶段提交Commit", pass, summary,
                     "耗时: " + duration + "ms");
             TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.13", "事务消息-二阶段提交Commit", pass, duration);
-
+        } catch (Exception e) {
+            log.error(FUNCTION_TEST, "事务Commit测试异常", e);
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.13", "事务消息-二阶段提交Commit", false,
+                    "执行异常: " + e.getMessage(), null);
+        } finally {
             TestLogHelper.safeClose(inProd, "InProducer", log, FUNCTION_TEST);
             TestLogHelper.safeClose(out1Prod, "Out1Producer", log, FUNCTION_TEST);
             TestLogHelper.safeClose(out2Prod, "Out2Producer", log, FUNCTION_TEST);
@@ -2288,10 +2299,6 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             TestLogHelper.safeClose(out1Cons, "Out1Consumer", log, FUNCTION_TEST);
             TestLogHelper.safeClose(out2Cons, "Out2Consumer", log, FUNCTION_TEST);
             TestLogHelper.safeClose(client, "TxnClient", log, FUNCTION_TEST);
-        } catch (Exception e) {
-            log.error(FUNCTION_TEST, "事务Commit测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.13", "事务消息-二阶段提交Commit", false,
-                    "执行异常: " + e.getMessage(), null);
         }
     }
 

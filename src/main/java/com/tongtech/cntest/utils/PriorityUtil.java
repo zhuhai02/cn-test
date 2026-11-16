@@ -44,77 +44,79 @@ public class PriorityUtil {
 
         TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.16", "消息优先级测试 - " + modeName, "PriorityUtil.startTest", params);
 
-        TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "初始化各优先级队列的 Producer 与 Consumer...");
-        init(serviceUrl, topicPrefix, totalPriority);
+        try {
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "初始化各优先级队列的 Producer 与 Consumer...");
+            init(serviceUrl, topicPrefix, totalPriority);
 
-        int totalMessages = 20;
-        int remainingMessages = totalMessages;
-        TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "交替发送各优先级消息 (共 " + totalMessages + " 条)...");
+            int totalMessages = 20;
+            int remainingMessages = totalMessages;
+            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "交替发送各优先级消息 (共 " + totalMessages + " 条)...");
 
-        for (int i = 0; i < totalMessages; i++) {
-            int priority = i % totalPriority;
-            String message = MessageFormat.format("优先级<{0}> : 消息顺序<{1}>", priority, i);
-            MessageId sendId = send(priority, (message).getBytes());
-            TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, totalMessages, sendId, message, "队列优先级=" + priority);
-        }
+            for (int i = 0; i < totalMessages; i++) {
+                int priority = i % totalPriority;
+                String message = MessageFormat.format("优先级<{0}> : 消息顺序<{1}>", priority, i);
+                MessageId sendId = send(priority, (message).getBytes());
+                TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, totalMessages, sendId, message, "队列优先级=" + priority);
+            }
 
-        TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "按优先级策略拉取并校验消费顺序...");
-        List<Integer> consumedPriorities = new ArrayList<>();
-        Map<Integer, Integer> priorityCountMap = new HashMap<>();
+            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "按优先级策略拉取并校验消费顺序...");
+            List<Integer> consumedPriorities = new ArrayList<>();
+            Map<Integer, Integer> priorityCountMap = new HashMap<>();
 
-        long deadline = System.currentTimeMillis() + 30_000;
-        while (remainingMessages > 0 && System.currentTimeMillis() < deadline) {
-            receive(totalPriority);
-            for (int i = 0; i < totalPriority; i++) {
-                Messages<byte[]> messages = priorityMessagesMap.get(i);
-                if (messages != null && messages.size() > 0) {
-                    final int pri = i;
-                    messages.forEach(message -> {
-                        consumedPriorities.add(pri);
-                        priorityCountMap.put(pri, priorityCountMap.getOrDefault(pri, 0) + 1);
-                        TestLogHelper.logReceive(log, FUNCTION_TEST, consumedPriorities.size(), totalMessages,
-                                "PriorityQueue_" + pri, message.getMessageId(), new String(message.getValue()),
-                                "队列优先级=" + pri);
-                    });
-                    priorityConsumerMap.get(i).acknowledgeAsync(messages);
-                    remainingMessages -= messages.size();
-                    priorityMessagesMap.remove(i);
+            long deadline = System.currentTimeMillis() + 30_000;
+            while (remainingMessages > 0 && System.currentTimeMillis() < deadline) {
+                receive(totalPriority);
+                for (int i = 0; i < totalPriority; i++) {
+                    Messages<byte[]> messages = priorityMessagesMap.get(i);
+                    if (messages != null && messages.size() > 0) {
+                        final int pri = i;
+                        messages.forEach(message -> {
+                            consumedPriorities.add(pri);
+                            priorityCountMap.put(pri, priorityCountMap.getOrDefault(pri, 0) + 1);
+                            TestLogHelper.logReceive(log, FUNCTION_TEST, consumedPriorities.size(), totalMessages,
+                                    "PriorityQueue_" + pri, message.getMessageId(), new String(message.getValue()),
+                                    "队列优先级=" + pri);
+                        });
+                        priorityConsumerMap.get(i).acknowledgeAsync(messages);
+                        remainingMessages -= messages.size();
+                        priorityMessagesMap.remove(i);
 
-                    // 绝对优先级模式：高优先级的消息未排空前不处理低优先级
-                    if (isAbsolutePriority) {
-                        break;
+                        // 绝对优先级模式：高优先级的消息未排空前不处理低优先级
+                        if (isAbsolutePriority) {
+                            break;
+                        }
                     }
                 }
             }
-        }
 
-        boolean countMatch = (remainingMessages == 0);
-        boolean orderValid = true;
+            boolean countMatch = (remainingMessages == 0);
+            boolean orderValid = true;
 
-        if (isAbsolutePriority && countMatch) {
-            // 校验：在所有更高优先级消息未消费完之前，不应出现低优先级消费
-            int highestUnfinished = 0;
-            for (int pri : consumedPriorities) {
-                if (pri > highestUnfinished + 1) {
-                    orderValid = false;
-                    break;
-                }
-                if (pri > highestUnfinished) {
-                    highestUnfinished = pri;
+            if (isAbsolutePriority && countMatch) {
+                // 校验：在所有更高优先级消息未消费完之前，不应出现低优先级消费
+                int highestUnfinished = 0;
+                for (int pri : consumedPriorities) {
+                    if (pri > highestUnfinished + 1) {
+                        orderValid = false;
+                        break;
+                    }
+                    if (pri > highestUnfinished) {
+                        highestUnfinished = pri;
+                    }
                 }
             }
+
+            boolean pass = countMatch && orderValid;
+            long duration = System.currentTimeMillis() - startTime;
+            String summary = String.format("%s 消费验证完成: 发送=%d, 消费=%d, 分布=%s",
+                    modeName, totalMessages, totalMessages - remainingMessages, priorityCountMap);
+            String detail = String.format("耗时: %dms, 完整性: %s, 保序性: %s", duration, countMatch, orderValid);
+
+            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.16", "消息优先级测试 - " + modeName, pass, summary, detail);
+            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.16", "消息优先级测试 - " + modeName, pass, duration);
+        } finally {
+            cleanup();
         }
-
-        boolean pass = countMatch && orderValid;
-        long duration = System.currentTimeMillis() - startTime;
-        String summary = String.format("%s 消费验证完成: 发送=%d, 消费=%d, 分布=%s",
-                modeName, totalMessages, totalMessages - remainingMessages, priorityCountMap);
-        String detail = String.format("耗时: %dms, 完整性: %s, 保序性: %s", duration, countMatch, orderValid);
-
-        TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.16", "消息优先级测试 - " + modeName, pass, summary, detail);
-        TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.16", "消息优先级测试 - " + modeName, pass, duration);
-
-        cleanup();
     }
 
     private static void init(String serviceUrl, String topicPrefix, int totalPriority) throws ExecutionException, InterruptedException, TlqcnClientException {

@@ -534,7 +534,7 @@ public class TestRunnerService {
 
         // 7. 性能基准压测
         addCase("perfSyncTest", "纯普通消息同步压测", "PERF", "POC 9.1", "多线程同步发送高并发吞吐量与时延压测");
-        addCase("perfAsyncTest", "纯普通消息异步压测", "PERF", "POC 9.1", "多线程异步并发大吞吐发送压测");
+        addCase("perfAsyncTest", "纯普通消息异步压测", "PERF", "POC 9.2", "多线程异步并发大吞吐发送压测");
         addCase("perfTxTest", "事务消息性能压测", "PERF", "POC 9.5", "事务消息两阶段提交吞吐量与 Avg/P99 提交时延压测");
 
         refreshCaseEnabledStatus();

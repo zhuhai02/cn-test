@@ -319,6 +319,7 @@ public class TestConfigController {
             switch (caseKey) {
                 case "perfSyncTest": pc.setEnablePerfSyncTest(enabled); break;
                 case "perfAsyncTest": pc.setEnablePerfAsyncTest(enabled); break;
+                case "perfS2cTest": pc.setEnablePerfS2cTest(enabled); break;
                 case "perfTxTest": pc.setEnablePerfTxTest(enabled); break;
             }
         }
@@ -492,6 +493,7 @@ public class TestConfigController {
 
             case "perfSyncTest" -> "tlqcn.perf-param-configs.enable-perf-sync-test";
             case "perfAsyncTest" -> "tlqcn.perf-param-configs.enable-perf-async-test";
+            case "perfS2cTest" -> "tlqcn.perf-param-configs.enable-perf-s2c-test";
             case "perfTxTest" -> "tlqcn.perf-param-configs.enable-perf-tx-test";
             default -> null;
         };

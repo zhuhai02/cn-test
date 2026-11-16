@@ -125,6 +125,7 @@ public class TlqcnProperties {
         private boolean enabled;
         private boolean enablePerfSyncTest;
         private boolean enablePerfAsyncTest;
+        private boolean enablePerfS2cTest = true;
         private boolean enablePerfTxTest;
         private String topic;
         private long batchingMaxPublishDelay;

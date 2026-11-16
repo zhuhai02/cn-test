@@ -36,6 +36,20 @@ public interface PerfTestService {
             int msgSize, int perProducerThreadNum, boolean consumeAfterSend, boolean syncAck);
 
     /**
+     * 端到端生产到消费时延测试（标题序号 9.3）
+     *
+     * @param producerNum          生产者数量
+     * @param consumerNum          消费者数量
+     * @param topicPartitionNum    主题分区数量
+     * @param msgSize              消息大小
+     * @param perProducerThreadNum 每个生产者线程数量
+     * @param consumeAfterSend     是否先发送再消费
+     * @param syncAck              是否同步ACK
+     */
+    void s2cPerfTest(int producerNum, int consumerNum, int topicPartitionNum,
+            int msgSize, int perProducerThreadNum, boolean consumeAfterSend, boolean syncAck);
+
+    /**
      * 事务消息性能测试（标题序号 9.5）
      * 
      * @param producerNum          生产者数量

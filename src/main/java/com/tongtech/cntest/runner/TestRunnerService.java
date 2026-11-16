@@ -432,6 +432,7 @@ public class TestRunnerService {
             // ----- 性能基准压测 -----
             case "perfSyncTest": runPerfTest(0, params); break;
             case "perfAsyncTest": runPerfTest(1, params); break;
+            case "perfS2cTest": runPerfTest(3, params); break;
             case "perfTxTest": runPerfTest(2, params); break;
 
             default:
@@ -459,6 +460,9 @@ public class TestRunnerService {
                     msgSize, perProducerThreadNum, consumeAfterSend, syncAck);
         } else if (mode == 2) {
             perfTestService.txPerfTest(producerNum, consumerNum, topicPartitionNum,
+                    msgSize, perProducerThreadNum, consumeAfterSend, syncAck);
+        } else if (mode == 3) {
+            perfTestService.s2cPerfTest(producerNum, consumerNum, topicPartitionNum,
                     msgSize, perProducerThreadNum, consumeAfterSend, syncAck);
         }
     }
@@ -535,6 +539,7 @@ public class TestRunnerService {
         // 7. 性能基准压测
         addCase("perfSyncTest", "纯普通消息同步压测", "PERF", "POC 9.1", "多线程同步发送高并发吞吐量与时延压测");
         addCase("perfAsyncTest", "纯普通消息异步压测", "PERF", "POC 9.2", "多线程异步并发大吞吐发送压测");
+        addCase("perfS2cTest", "端到端生产到消费时延压测", "PERF", "POC 9.3", "端到端生产到消费 S2C 传输时延压测，实时统计 Avg/P99 RT 验证 <15ms 达标值");
         addCase("perfTxTest", "事务消息性能压测", "PERF", "POC 9.5", "事务消息两阶段提交吞吐量与 Avg/P99 提交时延压测");
 
         refreshCaseEnabledStatus();
@@ -736,6 +741,7 @@ public class TestRunnerService {
             // PERF
             case "perfSyncTest":
             case "perfAsyncTest":
+            case "perfS2cTest":
             case "perfTxTest":
                 if (tlqcnProperties.getPerfParamConfigs() != null) {
                     p.put("topic", tlqcnProperties.getPerfParamConfigs().getTopic());
@@ -865,6 +871,7 @@ public class TestRunnerService {
         if (pc != null) {
             setCaseEnabled("perfSyncTest", pc.isEnablePerfSyncTest());
             setCaseEnabled("perfAsyncTest", pc.isEnablePerfAsyncTest());
+            setCaseEnabled("perfS2cTest", pc.isEnablePerfS2cTest());
             setCaseEnabled("perfTxTest", pc.isEnablePerfTxTest());
         }
     }

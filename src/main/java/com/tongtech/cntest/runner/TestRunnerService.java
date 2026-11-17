@@ -331,6 +331,21 @@ public class TestRunnerService {
                     try { perf.setS2cRtThresholdMs(Double.parseDouble(String.valueOf(overrideParams.get("s2cRtThresholdMs")))); } catch (Exception ignored) {}
                 }
             }
+            if (overrideParams.containsKey("topicPartitionNum") || overrideParams.containsKey("partitionNum")) {
+                List<TlqcnProperties.PerfCaseConfig> perfCaseConfigs = tlqcnProperties.getPerfCaseConfigs();
+                if (perfCaseConfigs != null && !perfCaseConfigs.isEmpty()) {
+                    try {
+                        int pNum = overrideParams.containsKey("topicPartitionNum")
+                                ? Integer.parseInt(String.valueOf(overrideParams.get("topicPartitionNum")).trim())
+                                : Integer.parseInt(String.valueOf(overrideParams.get("partitionNum")).trim());
+                        if (pNum > 0) {
+                            for (TlqcnProperties.PerfCaseConfig pc : perfCaseConfigs) {
+                                pc.setTopicPartitionNum(pNum);
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                }
+            }
             perfTestService.refreshParams();
         } else {
             TlqcnProperties.FunctionTestConfig funcConfig = tlqcnProperties.getFunctionTestConfig();
@@ -449,11 +464,20 @@ public class TestRunnerService {
 
         int producerNum = getInt(params, "producerNum", c.getProducerNum() > 0 ? c.getProducerNum() : 1);
         int consumerNum = getInt(params, "consumerNum", c.getConsumerNum() > 0 ? c.getConsumerNum() : 1);
-        int topicPartitionNum = getInt(params, "topicPartitionNum", c.getTopicPartitionNum() > 0 ? c.getTopicPartitionNum() : 3);
+        int topicPartitionNum = getInt(params, "topicPartitionNum", -1);
+        if (topicPartitionNum <= 0) {
+            topicPartitionNum = getInt(params, "partitionNum", c.getTopicPartitionNum() > 0 ? c.getTopicPartitionNum() : 3);
+        }
         int msgSize = getInt(params, "msgSize", c.getMsgSize() > 0 ? c.getMsgSize() : 1024);
         int perProducerThreadNum = getInt(params, "perProducerThreadNum", c.getPerProducerThreadNum() > 0 ? c.getPerProducerThreadNum() : 1);
         boolean consumeAfterSend = c.isConsumeAfterSend();
         boolean syncAck = c.isSyncAck();
+        if (params != null && params.containsKey("consumeAfterSend")) {
+            consumeAfterSend = Boolean.parseBoolean(String.valueOf(params.get("consumeAfterSend")));
+        }
+        if (params != null && params.containsKey("syncAck")) {
+            syncAck = Boolean.parseBoolean(String.valueOf(params.get("syncAck")));
+        }
 
         if (mode == 0) {
             perfTestService.syncPerfTest(producerNum, consumerNum, topicPartitionNum,

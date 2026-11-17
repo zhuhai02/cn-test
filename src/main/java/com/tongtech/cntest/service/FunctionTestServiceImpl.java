@@ -470,7 +470,8 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             }
 
             long duration = System.currentTimeMillis() - start;
-            boolean pass = allSendCompleted && (sendSuccessCount.get() == actualMsgNum) && (receivedCount.get() == actualMsgNum);
+            boolean pass = allSendCompleted && (sendSuccessCount.get() == actualMsgNum)
+                    && (receivedCount.get() == actualMsgNum);
             String summary = String.format("异步发送验证%s: 发送成功=%d/%d, 发送失败=%d, 消费接收=%d/%d",
                     pass ? "通过" : "未达预期", sendSuccessCount.get(), actualMsgNum, sendFailCount.get(),
                     receivedCount.get(), actualMsgNum);
@@ -602,10 +603,14 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         params.put("subTypes", "Exclusive, Failover, Shared, Key_Shared");
         TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-5.1", "基础消息模型-多订阅类型", "subscribeTypeTest", params);
 
-        boolean exPass = subscribeTest(subTypeTopic, "Exclusive_sub", SubscriptionType.Exclusive, effectiveConsumerNum, count);
-        boolean foPass = subscribeTest(subTypeTopic, "Failover_sub", SubscriptionType.Failover, effectiveConsumerNum, count);
-        boolean shPass = subscribeTest(subTypeTopic, "Shared_sub", SubscriptionType.Shared, effectiveConsumerNum, count);
-        boolean ksPass = subscribeTest(subTypeTopic, "Key_Shared_sub", SubscriptionType.Key_Shared, effectiveConsumerNum, count);
+        boolean exPass = subscribeTest(subTypeTopic, "Exclusive_sub", SubscriptionType.Exclusive, effectiveConsumerNum,
+                count);
+        boolean foPass = subscribeTest(subTypeTopic, "Failover_sub", SubscriptionType.Failover, effectiveConsumerNum,
+                count);
+        boolean shPass = subscribeTest(subTypeTopic, "Shared_sub", SubscriptionType.Shared, effectiveConsumerNum,
+                count);
+        boolean ksPass = subscribeTest(subTypeTopic, "Key_Shared_sub", SubscriptionType.Key_Shared,
+                effectiveConsumerNum, count);
 
         boolean allPass = exPass && foPass && shPass && ksPass;
         long duration = System.currentTimeMillis() - start;
@@ -617,7 +622,8 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-5.1", "基础消息模型-多订阅类型", allPass, duration);
     }
 
-    private boolean subscribeTest(String topicName, String subName, SubscriptionType subscriptionType, int consumerNum, int count) {
+    private boolean subscribeTest(String topicName, String subName, SubscriptionType subscriptionType, int consumerNum,
+            int count) {
         clearAndCreateTopic(topicName);
         log.info(FUNCTION_TEST, ">>>>> 开始子项测试: {} 订阅模式 (消费者数: {}, 消息数: {}) <<<<<", subscriptionType, consumerNum,
                 count);
@@ -647,7 +653,8 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                                 }
                                 TestLogHelper.logReceive(log, FUNCTION_TEST, curr, count, c.getConsumerName(),
                                         msg.getMessageId(), msg.getValue(),
-                                        "模式=" + subscriptionType + (msg.getKey() != null ? ", key=" + msg.getKey() : ""));
+                                        "模式=" + subscriptionType
+                                                + (msg.getKey() != null ? ", key=" + msg.getKey() : ""));
                                 try {
                                     c.acknowledge(msg);
                                 } catch (TlqcnClientException ignored) {
@@ -657,7 +664,8 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     consumers.add(consumer);
                 } catch (Exception e) {
                     if (subscriptionType == SubscriptionType.Exclusive && i > 0) {
-                        log.info(FUNCTION_TEST, "   [Exclusive 独占性预期] 备用消费者<{}>被排斥无法重复订阅: {}", consumerName, e.getMessage());
+                        log.info(FUNCTION_TEST, "   [Exclusive 独占性预期] 备用消费者<{}>被排斥无法重复订阅: {}", consumerName,
+                                e.getMessage());
                     } else {
                         throw e;
                     }
@@ -713,8 +721,10 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     break;
                 }
                 case Failover: {
-                    int primaryCount = countPerConsumer.getOrDefault(subscriptionType + "_consumer_0", new AtomicInteger(0)).get();
-                    int standbyCount = countPerConsumer.getOrDefault(subscriptionType + "_consumer_1", new AtomicInteger(0)).get();
+                    int primaryCount = countPerConsumer
+                            .getOrDefault(subscriptionType + "_consumer_0", new AtomicInteger(0)).get();
+                    int standbyCount = countPerConsumer
+                            .getOrDefault(subscriptionType + "_consumer_1", new AtomicInteger(0)).get();
                     pass = (primaryCount > 0) && (standbyCount > 0) && (totalReceived.get() >= count);
                     log.info(FUNCTION_TEST, "   [Failover 主备切换判定] 主节点消费: {}, 备节点接管消费: {}, 总计: {}/{}, 故障接管断言: {}",
                             primaryCount, standbyCount, totalReceived.get(), count, pass);
@@ -725,7 +735,8 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     for (Map.Entry<String, Set<String>> entry : keyToConsumersMap.entrySet()) {
                         if (entry.getValue().size() > 1) {
                             ksKeySticky = false;
-                            log.error(FUNCTION_TEST, "   [Key_Shared 模式违背] key<{}> 被多个消费者交叉消费: {}", entry.getKey(), entry.getValue());
+                            log.error(FUNCTION_TEST, "   [Key_Shared 模式违背] key<{}> 被多个消费者交叉消费: {}", entry.getKey(),
+                                    entry.getValue());
                         }
                     }
                     pass = ksKeySticky && (totalReceived.get() >= count);
@@ -765,7 +776,8 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         params.put("topic", filterTopic);
         params.put("msgNum", filterCount);
         params.put("sqlExpr", sqlExpr);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-5.3 & 5.4", "过滤消费-Tag/SQL92过滤", "messageFilterTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-5.3 & 5.4", "过滤消费-Tag/SQL92过滤", "messageFilterTest",
+                params);
 
         clearAndCreateTopic(filterTopic);
         Consumer<String> tagFilter = null;
@@ -796,12 +808,14 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             Map<String, String> tagFilterProperties = new HashMap<>();
             tagFilterProperties.put(tag1, "123");
             tagFilterProperties.put(tag2, "321");
-            tagFilter = filterSubscribe(filterTopic, "tag_filter", tagFilterProperties, tagMatchCount, expectedTagMatches);
+            tagFilter = filterSubscribe(filterTopic, "tag_filter", tagFilterProperties, tagMatchCount,
+                    expectedTagMatches);
             log.info(FUNCTION_TEST, "   [Tag过滤器订阅] tag1='123' or tag2='321', 期望匹配={}条", expectedTagMatches);
 
             Map<String, String> sql92FilterProperties = new HashMap<>();
             sql92FilterProperties.put("TLQ_CN_SQL92_FILTER_EXPRESSION", sqlExpr);
-            sql92Filter = filterSubscribe(filterTopic, "sql92_filter", sql92FilterProperties, sql92MatchCount, expectedSqlMatches);
+            sql92Filter = filterSubscribe(filterTopic, "sql92_filter", sql92FilterProperties, sql92MatchCount,
+                    expectedSqlMatches);
             log.info(FUNCTION_TEST, "   [SQL92过滤器订阅] {}, 期望匹配={}条", sqlExpr, expectedSqlMatches);
 
             TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "循环发送带属性的多样化消息 (共 " + filterCount + " 条)...");
@@ -852,7 +866,8 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         }
     }
 
-    private Consumer<String> filterSubscribe(String topicName, String subName, Map<String, String> subscriptionProperties,
+    private Consumer<String> filterSubscribe(String topicName, String subName,
+            Map<String, String> subscriptionProperties,
             AtomicInteger counter, int expectedCount)
             throws TlqcnClientException {
         return tlqcnClient.newConsumer(Schema.STRING)
@@ -894,7 +909,8 @@ public class FunctionTestServiceImpl implements FunctionTestService {
         params.put("subName", "seek_sub");
         params.put("msgNum", seekTotal);
         params.put("seekIndex", seekIndex);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-5.8 & 8.5", "消息回溯-指定MessageId回溯", "messageSeekTest", params);
+        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-5.8 & 8.5", "消息回溯-指定MessageId回溯", "messageSeekTest",
+                params);
 
         clearAndCreateTopic(seekTopic);
         Producer<Long> producer = null;
@@ -959,7 +975,8 @@ public class FunctionTestServiceImpl implements FunctionTestService {
 
             long duration = System.currentTimeMillis() - start;
             Long firstAfterSeekVal = afterSeekValues.isEmpty() ? null : afterSeekValues.get(0);
-            boolean valueMatches = (firstAfterSeekVal != null && (firstAfterSeekVal == (long) seekIndex || firstAfterSeekVal == (long) seekIndex + 1));
+            boolean valueMatches = (firstAfterSeekVal != null
+                    && (firstAfterSeekVal == (long) seekIndex || firstAfterSeekVal == (long) seekIndex + 1));
             boolean seqMonotonic = true;
             for (int i = 1; i < afterSeekValues.size(); i++) {
                 if (afterSeekValues.get(i) <= afterSeekValues.get(i - 1)) {
@@ -973,7 +990,8 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             boolean countPass = consumedBeforeSeek.get() >= seekTotal && consumedAfterSeek.get() >= expectedAfterSeek;
             boolean pass = countPass && valueMatches && seqMonotonic;
             String summary = String.format("消息回溯验证%s: 重置前消费=%d, 回溯重投消费=%d, 首条位点值=%s(期望=%d), 序列保序=%s",
-                    pass ? "通过" : "未达预期", consumedBeforeSeek.get(), consumedAfterSeek.get(), firstAfterSeekVal, seekIndex, seqMonotonic);
+                    pass ? "通过" : "未达预期", consumedBeforeSeek.get(), consumedAfterSeek.get(), firstAfterSeekVal,
+                    seekIndex, seqMonotonic);
 
             TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.8 & 8.5", "消息回溯-指定MessageId回溯", pass, summary,
                     "耗时: " + duration + "ms");
@@ -2033,13 +2051,8 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             configuredSecondary = tlqcnProperties.getClient().getFailoverConfig().getSecondaryUrl();
         }
         String primaryUrl = getParamString("primary", configuredPrimary != null ? configuredPrimary : serviceUrl);
-        if (primaryUrl != null && primaryUrl.startsWith("lqcn://")) {
-            primaryUrl = "t" + primaryUrl;
-        }
+
         String secondaryUrl = getParamString("secondary", configuredSecondary);
-        if (secondaryUrl != null && secondaryUrl.startsWith("lqcn://")) {
-            secondaryUrl = "t" + secondaryUrl;
-        }
 
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("topic", failoverTopic);
@@ -2065,7 +2078,8 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             }
 
             boolean primaryAlive = testSocketConnect(primaryUrl);
-            boolean secondaryAlive = (secondaryUrl != null && !secondaryUrl.isBlank()) && testSocketConnect(secondaryUrl);
+            boolean secondaryAlive = (secondaryUrl != null && !secondaryUrl.isBlank())
+                    && testSocketConnect(secondaryUrl);
             log.info(FUNCTION_TEST, "主集群<{}>探活状态: {}, 备集群<{}>探活状态: {}",
                     primaryUrl, primaryAlive ? "正常在线" : "连接失败",
                     secondaryUrl, secondaryAlive ? "正常在线" : "不可达/未配置");
@@ -2076,7 +2090,8 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                 return;
             }
 
-            List<String> secondaries = (secondaryUrl != null && !secondaryUrl.isBlank()) ? List.of(secondaryUrl) : Collections.emptyList();
+            List<String> secondaries = (secondaryUrl != null && !secondaryUrl.isBlank()) ? List.of(secondaryUrl)
+                    : Collections.emptyList();
             failover = AutoClusterFailover.builder()
                     .primary(primaryUrl)
                     .secondary(secondaries)

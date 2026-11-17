@@ -1,5 +1,6 @@
 package com.tongtech.cntest.service;
 
+import com.tongtech.tlqcn.client.admin.TlqcnAdmin;
 import com.tongtech.tlqcn.client.api.AuthenticationFactory;
 import com.tongtech.tlqcn.client.api.ClientBuilder;
 import com.tongtech.tlqcn.client.api.Consumer;
@@ -101,20 +102,33 @@ public class PerfTestServiceImpl implements PerfTestService {
     private final TlqcnProperties tlqcnProperties;
     private final TlqcnClient initialSpringClient;
     private volatile TlqcnClient tlqcnClient;
+    private final TlqcnAdmin initialSpringAdmin;
+    private volatile TlqcnAdmin tlqcnAdmin;
     private String serviceUrl;
+    private String serviceHttpUrl;
 
     @Autowired
     public PerfTestServiceImpl(TlqcnClient tlqcnClient,
+                               @Autowired(required = false) TlqcnAdmin tlqcnAdmin,
                                ExecutorService perfTestExecutorService,
                                TlqcnProperties tlqcnProperties) {
         this.initialSpringClient = tlqcnClient;
         this.tlqcnClient = tlqcnClient;
+        this.initialSpringAdmin = tlqcnAdmin;
+        this.tlqcnAdmin = tlqcnAdmin;
         this.perfTestExecutorService = perfTestExecutorService;
         this.tlqcnProperties = tlqcnProperties;
         if (tlqcnProperties != null && tlqcnProperties.getClient() != null) {
             this.serviceUrl = tlqcnProperties.getClient().getServiceUrl();
+            this.serviceHttpUrl = tlqcnProperties.getClient().getServiceHttpUrl();
         }
         refreshParams();
+    }
+
+    public PerfTestServiceImpl(TlqcnClient tlqcnClient,
+                               ExecutorService perfTestExecutorService,
+                               TlqcnProperties tlqcnProperties) {
+        this(tlqcnClient, null, perfTestExecutorService, tlqcnProperties);
     }
 
     @Override
@@ -140,6 +154,10 @@ public class PerfTestServiceImpl implements PerfTestService {
             String newServiceUrl = tlqcnProperties.getClient().getServiceUrl();
             if (newServiceUrl != null && !newServiceUrl.isBlank() && !newServiceUrl.equals(this.serviceUrl)) {
                 rebuildTlqcnClient(newServiceUrl);
+            }
+            String newServiceHttpUrl = tlqcnProperties.getClient().getServiceHttpUrl();
+            if (newServiceHttpUrl != null && !newServiceHttpUrl.isBlank() && !newServiceHttpUrl.equals(this.serviceHttpUrl)) {
+                rebuildTlqcnAdmin(newServiceHttpUrl);
             }
         }
     }
@@ -293,6 +311,45 @@ public class PerfTestServiceImpl implements PerfTestService {
             rebuildTlqcnClient(currentUrl);
         }
         return this.tlqcnClient;
+    }
+
+    /**
+     * 重构管理客户端实例（严格保护全局单例 initialSpringAdmin，避免被误杀）
+     */
+    private synchronized void rebuildTlqcnAdmin(String httpUrl) {
+        if (httpUrl == null || httpUrl.isBlank()) {
+            if (tlqcnProperties != null && tlqcnProperties.getClient() != null) {
+                httpUrl = tlqcnProperties.getClient().getServiceHttpUrl();
+            }
+        }
+        if (httpUrl == null || httpUrl.isBlank()) {
+            return;
+        }
+        try {
+            log.info("PerfTestServiceImpl 重新构建 TlqcnAdmin: {}", httpUrl);
+            TlqcnAdmin oldAdmin = this.tlqcnAdmin;
+            this.tlqcnAdmin = TlqcnAdmin.builder().serviceHttpUrl(httpUrl).build();
+            this.serviceHttpUrl = httpUrl;
+            if (oldAdmin != null && oldAdmin != initialSpringAdmin) {
+                try {
+                    oldAdmin.close();
+                } catch (Exception ex) {
+                    log.warn("关闭旧私有 TlqcnAdmin 异常: {}", ex.getMessage());
+                }
+            }
+            log.info("PerfTestServiceImpl TlqcnAdmin 重建并连接成功: {}", httpUrl);
+        } catch (Exception e) {
+            log.error("PerfTestServiceImpl 重建 TlqcnAdmin 失败: {}", e.getMessage(), e);
+        }
+    }
+
+    private synchronized TlqcnAdmin getTlqcnAdmin() {
+        String currentHttpUrl = (tlqcnProperties != null && tlqcnProperties.getClient() != null)
+                ? tlqcnProperties.getClient().getServiceHttpUrl() : null;
+        if (this.tlqcnAdmin == null || (currentHttpUrl != null && !currentHttpUrl.isBlank() && !currentHttpUrl.equals(this.serviceHttpUrl))) {
+            rebuildTlqcnAdmin(currentHttpUrl);
+        }
+        return this.tlqcnAdmin;
     }
 
     /**
@@ -673,8 +730,46 @@ public class PerfTestServiceImpl implements PerfTestService {
         }
     }
 
+    /**
+     * 清理并创建指定分区数的 topic
+     */
+    private void clearAndCreatePartitionedTopic(String topic, int partitionNum) {
+        String targetTopic = (topic != null && !topic.isBlank()) ? topic : this.topic;
+        int actualPartitions = partitionNum > 0 ? partitionNum : 1;
+        TlqcnAdmin admin = getTlqcnAdmin();
+        if (admin == null) {
+            log.warn("TlqcnAdmin 为空，跳过分区 Topic<{}> 的清理与创建", targetTopic);
+            producerLog.warn(PERF_PRODUCER_TEST, "TlqcnAdmin 为空，跳过分区 Topic<{}> 的清理与创建", targetTopic);
+            consumerLog.warn(PERF_CONSUMER_TEST, "TlqcnAdmin 为空，跳过分区 Topic<{}> 的清理与创建", targetTopic);
+            return;
+        }
+
+        try {
+            admin.topics().deletePartitionedTopic(targetTopic, true);
+            log.info("已删除分区 Topic<{}>", targetTopic);
+            producerLog.info(PERF_PRODUCER_TEST, "已删除分区 Topic<{}>", targetTopic);
+            consumerLog.info(PERF_CONSUMER_TEST, "已删除分区 Topic<{}>", targetTopic);
+        } catch (Exception ignored) {
+            try {
+                admin.topics().delete(targetTopic, true);
+            } catch (Exception ignored2) {
+            }
+        }
+
+        try {
+            admin.topics().createPartitionedTopic(targetTopic, actualPartitions);
+            log.info("已创建分区 Topic<{}>, 分区数<{}>", targetTopic, actualPartitions);
+            producerLog.info(PERF_PRODUCER_TEST, "已创建分区 Topic<{}>, 分区数<{}>", targetTopic, actualPartitions);
+            consumerLog.info(PERF_CONSUMER_TEST, "已创建分区 Topic<{}>, 分区数<{}>", targetTopic, actualPartitions);
+        } catch (Exception e) {
+            log.warn("创建分区 Topic<{}> 提示: {}", targetTopic, e.getMessage());
+            producerLog.warn(PERF_PRODUCER_TEST, "创建分区 Topic<{}> 提示: {}", targetTopic, e.getMessage());
+            consumerLog.warn(PERF_CONSUMER_TEST, "创建分区 Topic<{}> 提示: {}", targetTopic, e.getMessage());
+        }
+    }
+
     private void clearAndCreateTopic(int partitionNum) {
-        // 保留原测试清理接口扩展位
+        clearAndCreatePartitionedTopic(this.topic, partitionNum);
     }
 
     @Override
@@ -763,7 +858,7 @@ public class PerfTestServiceImpl implements PerfTestService {
         logPerfCaseStart("POC-9.1", "性能基准压测-同步发送与消费", "syncPerfTest", params);
 
         resetMetrics();
-        clearAndCreateTopic(topicPartitionNum);
+        clearAndCreatePartitionedTopic(topic, topicPartitionNum);
 
         List<Producer<byte[]>> activeProducers = new CopyOnWriteArrayList<>();
         List<Consumer<byte[]>> activeConsumers = new CopyOnWriteArrayList<>();
@@ -900,9 +995,9 @@ public class PerfTestServiceImpl implements PerfTestService {
                 summary += String.format(", 消费均值TPS=%.1f msg/s, 消费吞吐量=%.2f MB/s", consumeTps, consumeThroughputMB);
             }
         }
-        String detail = String.format("实测生产时长=%.1fs, 实测消费时长=%.1fs, 生产者=%d(线程/实例=%d), 消费者=%d, 单包大小=%dB",
+        String detail = String.format("实测生产时长=%.1fs, 实测消费时长=%.1fs, 生产者=%d(线程/实例=%d), 消费者=%d, 单包大小=%dB, 分区数=%d",
                 produceDurationSec, consumeDurationSec, actualProducerNum, threadsPerProducer, actualConsumerNum,
-                payloadSize);
+                payloadSize, topicPartitionNum);
 
         logPerfVerdict("POC-9.1", "性能基准压测-同步发送与消费", pass, summary, detail);
         logPerfCaseEnd("POC-9.1", "性能基准压测-同步发送与消费", pass, totalTestDuration);
@@ -969,7 +1064,7 @@ public class PerfTestServiceImpl implements PerfTestService {
         logPerfCaseStart("POC-9.2", "性能基准压测-异步高频发送", "asyncPerfTest", params);
 
         resetMetrics();
-        clearAndCreateTopic(topicPartitionNum);
+        clearAndCreatePartitionedTopic(topic, topicPartitionNum);
 
         List<Producer<byte[]>> activeProducers = new CopyOnWriteArrayList<>();
         List<Consumer<byte[]>> activeConsumers = new CopyOnWriteArrayList<>();
@@ -1106,9 +1201,9 @@ public class PerfTestServiceImpl implements PerfTestService {
                 summary += String.format(", 消费均值TPS=%.1f msg/s, 消费吞吐量=%.2f MB/s", consumeTps, consumeThroughputMB);
             }
         }
-        String detail = String.format("实测生产时长=%.1fs, 实测消费时长=%.1fs, 生产者=%d(线程/实例=%d), 消费者=%d, 单包大小=%dB",
+        String detail = String.format("实测生产时长=%.1fs, 实测消费时长=%.1fs, 生产者=%d(线程/实例=%d), 消费者=%d, 单包大小=%dB, 分区数=%d",
                 produceDurationSec, consumeDurationSec, actualProducerNum, threadsPerProducer, actualConsumerNum,
-                payloadSize);
+                payloadSize, topicPartitionNum);
 
         logPerfVerdict("POC-9.2", "性能基准压测-异步高频发送", pass, summary, detail);
         logPerfCaseEnd("POC-9.2", "性能基准压测-异步高频发送", pass, totalTestDuration);
@@ -1203,7 +1298,7 @@ public class PerfTestServiceImpl implements PerfTestService {
         logPerfCaseStart("POC-9.3", "性能基准压测-端到端生产到消费时延", "s2cPerfTest", params);
 
         resetMetrics();
-        clearAndCreateTopic(topicPartitionNum);
+        clearAndCreatePartitionedTopic(topic, topicPartitionNum);
 
         List<Producer<byte[]>> activeProducers = new CopyOnWriteArrayList<>();
         List<Consumer<byte[]>> activeConsumers = new CopyOnWriteArrayList<>();
@@ -1313,9 +1408,9 @@ public class PerfTestServiceImpl implements PerfTestService {
                     totalProduced, sendFails, totalConsumed, finalS2cAvgMs, finalS2cP99Ms, effectiveThreshold, rtCompliant ? "PASS(达标)" : "FAIL(超标)",
                     produceTps, consumeTps);
         }
-        String detail = String.format("实测生产时长=%.1fs, 实测消费时长=%.1fs, 生产者=%d(线程/实例=%d), 消费者=%d, 单包大小=%dB, 判定标准: 端到端 Avg/P99 RT < %.1fms",
+        String detail = String.format("实测生产时长=%.1fs, 实测消费时长=%.1fs, 生产者=%d(线程/实例=%d), 消费者=%d, 单包大小=%dB, 分区数=%d, 判定标准: 端到端 Avg/P99 RT < %.1fms",
                 produceDurationSec, consumeDurationSec, actualProducerNum, threadsPerProducer, actualConsumerNum,
-                payloadSize, effectiveThreshold);
+                payloadSize, topicPartitionNum, effectiveThreshold);
 
         logPerfVerdict("POC-9.3", "性能基准压测-端到端生产到消费时延", pass, summary, detail);
         logPerfCaseEnd("POC-9.3", "性能基准压测-端到端生产到消费时延", pass, totalTestDuration);
@@ -1350,7 +1445,7 @@ public class PerfTestServiceImpl implements PerfTestService {
         logPerfCaseStart("POC-9.5", "性能基准压测-事务消息性能", "txPerfTest", params);
 
         resetMetrics();
-        clearAndCreateTopic(topicPartitionNum);
+        clearAndCreatePartitionedTopic(topic, topicPartitionNum);
 
         List<TlqcnClient> activeTxClients = new CopyOnWriteArrayList<>();
         List<Producer<byte[]>> activeProducers = new CopyOnWriteArrayList<>();
@@ -1515,9 +1610,9 @@ public class PerfTestServiceImpl implements PerfTestService {
                 summary += String.format(", 消费均值TPS=%.1f msg/s, 消费吞吐量=%.2f MB/s", consumeTps, consumeThroughputMB);
             }
         }
-        String detail = String.format("实测生产时长=%.1fs, 实测消费时长=%.1fs, 生产者=%d(线程/实例=%d), 消费者=%d, 单包大小=%dB",
+        String detail = String.format("实测生产时长=%.1fs, 实测消费时长=%.1fs, 生产者=%d(线程/实例=%d), 消费者=%d, 单包大小=%dB, 分区数=%d",
                 produceDurationSec, consumeDurationSec, actualProducerNum, threadsPerProducer, actualConsumerNum,
-                payloadSize);
+                payloadSize, topicPartitionNum);
 
         logPerfVerdict("POC-9.5", "性能基准压测-事务消息性能", pass, summary, detail);
         logPerfCaseEnd("POC-9.5", "性能基准压测-事务消息性能", pass, totalTestDuration);
@@ -1579,6 +1674,13 @@ public class PerfTestServiceImpl implements PerfTestService {
                 this.tlqcnClient.close();
             } catch (Exception e) {
                 log.warn("PerfTestServiceImpl 销毁私有 TlqcnClient 异常: {}", e.getMessage());
+            }
+        }
+        if (this.tlqcnAdmin != null && this.tlqcnAdmin != initialSpringAdmin) {
+            try {
+                this.tlqcnAdmin.close();
+            } catch (Exception e) {
+                log.warn("PerfTestServiceImpl 销毁私有 TlqcnAdmin 异常: {}", e.getMessage());
             }
         }
     }

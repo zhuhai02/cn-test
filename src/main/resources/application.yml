@@ -197,13 +197,12 @@ tlqcn:
     queue-name: queue1
     # AMQP 默认交换机路由测试
     enabled-default-exchange-test: true
-    enabled-defaul-exchange-test: true
     # AMQP Direct 直连交换机精准路由测试
-    enabled-direct-exchange-test: false
+    enabled-direct-exchange-test: true
     # AMQP Fanout 广播交换机扇出测试
-    enabled-fanout-exchange-test: false
+    enabled-fanout-exchange-test: true
     # AMQP Topic 通配符主题路由测试
-    enabled-topic-exchange-test: false
+    enabled-topic-exchange-test: true
 
   # ==============================================================================
   # Kafka 协议适配测试配置 (Kot - Kafka on TLQ)
@@ -215,7 +214,7 @@ tlqcn:
     topic: test3
     msg-num: 10
     # Kafka 原生 Producer 同步发送测试
-    enabled-sync-send-test: false
+    enabled-sync-send-test: true
     # Kafka 原生 Consumer 简单拉取消费测试
     enabled-simple-consumer-test: true
 
@@ -245,11 +244,11 @@ tlqcn:
     # JMS 1.1 规范点对点 (P2P Queue) 测试
     enabled-jms1-P2P-test: true
     # JMS 1.1 规范发布订阅 (Pub/Sub Topic) 测试
-    enabled-jms1-Pub-Sub-test: false
+    enabled-jms1-Pub-Sub-test: true
     # JMS 2.0 规范点对点 (P2P Queue) 测试
-    enabled-jms2-P2P-test: false
+    enabled-jms2-P2P-test: true
     # JMS 2.0 规范发布订阅 (Pub/Sub Topic) 测试
-    enabled-jms2-Pub-Sub-test: false
+    enabled-jms2-Pub-Sub-test: true
 
   # ==============================================================================
   # 性能基准压测全局参数配置 (Perf - 对应 POC 第9章性能场景)

@@ -5,6 +5,7 @@ target/
 !**/src/test/**/target/
 logs/
 lib/
+package/
 ### STS ###
 .apt_generated
 .classpath

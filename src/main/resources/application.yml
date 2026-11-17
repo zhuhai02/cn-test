@@ -1,4 +1,5 @@
 server:
+  # 测试控制台访问端口（控制台入口: http://localhost:8081）
   port: 8081
 spring:
   application:
@@ -14,6 +15,10 @@ tlqcn:
     authentication:
       enabled: false
       token:
+    # 客户端 IO 线程数（可选，默认为当前主机 CPU 核数）
+    in-threads: 8
+    # 客户端 Listener 监听器线程数（可选，默认为当前主机 CPU 核数）
+    listener-threads: 8
     # 主备集群容灾自动切换配置（对应 POC 5.1）
     failover-config:
       primary-url: tlqcn://10.10.22.133:27294
@@ -31,7 +36,8 @@ tlqcn:
   function-test-config:
     # [总开关] 原生功能测试总开关：true 时应用启动自动执行以下开启为 true 的子用例
     enabled: false
-    topic: "persistent://public/default/test_delay_param"
+    # 功能测试基础主题前缀（各子用例会自动派生专属主题如 _sync, _async，避免相互干扰）
+    topic: "persistent://public/default/func_test_topic"
     public-key-path: gm_PublicKey.pem
     private-key-path: gm_PrivateKey.pem
     consumer-num: 1
@@ -160,9 +166,10 @@ tlqcn:
   # ==============================================================================
   # RocketMQ 协议适配测试配置 (Rot - RocketMQ on TLQ，对应 POC 9.1 原生 SDK 兼容)
   # ==============================================================================
-  Rot-test-config:
+  rot-test-config:
     # [总开关] RocketMQ 协议测试总开关
     enabled: false
+    # RocketMQ NameServer 连接地址
     url: 10.10.22.133:9876
     topic: test1
     producer-group: group1
@@ -183,9 +190,10 @@ tlqcn:
   # ==============================================================================
   # AMQP / RabbitMQ 协议适配测试配置 (Aot - AMQP on TLQ)
   # ==============================================================================
-  Aot-test-config:
+  aot-test-config:
     # [总开关] AMQP 协议测试总开关
     enabled: false
+    # AMQP Broker 连接地址 (支持 host:port 或逗号分隔的多节点集群)
     url: 10.10.22.133:5682
     topic: aot_test1
     msg-num: 10
@@ -207,9 +215,10 @@ tlqcn:
   # ==============================================================================
   # Kafka 协议适配测试配置 (Kot - Kafka on TLQ)
   # ==============================================================================
-  Kot-test-config:
+  kot-test-config:
     # [总开关] Kafka 协议测试总开关
     enabled: false
+    # Kafka Bootstrap Servers 连接地址 (支持 host:port 或逗号分隔的多节点集群)
     url: 10.10.22.133:9292
     topic: test3
     msg-num: 10
@@ -221,9 +230,10 @@ tlqcn:
   # ==============================================================================
   # MQTT 协议适配测试配置 (Mot - MQTT on TLQ)
   # ==============================================================================
-  Mot-test-config:
+  mot-test-config:
     # [总开关] MQTT 协议测试总开关
     enabled: false
+    # MQTT Broker 连接地址 (须以 tcp:// 开头)
     url: tcp://10.10.22.162:15685
     topic: persistent://public/default/mqtt-topic1
     msg-num: 10
@@ -234,21 +244,23 @@ tlqcn:
   # ==============================================================================
   # JMS 规范适配测试配置 (Jms - JMS on TLQ)
   # ==============================================================================
-  Jms-test-config:
+  jms-test-config:
     # [总开关] JMS 规范测试总开关
     enabled: false
+    # JMS 消息代理 Broker 地址 (基于 pulsar 协议，支持多节点逗号分隔)
     broker-service-url: pulsar://10.10.22.136:6650
+    # JMS Web 管理服务地址 (用于元数据发现，支持多节点逗号分隔)
     web-service-url: http://10.10.22.162:8080,10.10.22.175:8080,10.10.22.176:8080
     topic: persistent://public/default/jms-topic1
     msg-num: 10
     # JMS 1.1 规范点对点 (P2P Queue) 测试
-    enabled-jms1-P2P-test: true
+    enabled-jms1-p2p-test: true
     # JMS 1.1 规范发布订阅 (Pub/Sub Topic) 测试
-    enabled-jms1-Pub-Sub-test: true
+    enabled-jms1-pub-sub-test: true
     # JMS 2.0 规范点对点 (P2P Queue) 测试
-    enabled-jms2-P2P-test: true
+    enabled-jms2-p2p-test: true
     # JMS 2.0 规范发布订阅 (Pub/Sub Topic) 测试
-    enabled-jms2-Pub-Sub-test: true
+    enabled-jms2-pub-sub-test: true
 
   # ==============================================================================
   # 性能基准压测全局参数配置 (Perf - 对应 POC 第9章性能场景)
@@ -256,22 +268,23 @@ tlqcn:
   perf-param-configs:
     # [总开关] 性能压测总开关
     enabled: false
+    # 压测目标主题（自动创建为指定分区数的分区主题）
     topic: "persistent://public/default/perf_topic"
     # [POC 9.1] 纯普通消息同步压测开关
     enable-perf-sync-test: true
-    # [POC 9.1] 纯普通消息异步压测开关
+    # [POC 9.2] 纯普通消息异步压测开关
     enable-perf-async-test: true
-    # [POC 9.3] 端到端生产到消费时延压测开关（采集 Avg/P99 RT 验证 <15ms 达标值）
+    # [POC 9.3] 端到端生产到消费时延压测开关（采集 Avg/P99 RT，若配置阈值则验证达标值）
     enable-perf-s2c-test: true
-    # [POC 9.3] S2C 端到端时延达标判定红线阈值（毫秒，默认 15.0ms）
-    s2c-rt-threshold-ms: 15.0
+    # [POC 9.3] S2C 端到端时延达标判定阈值（毫秒；默认不配置表示仅度量Avg/P99 RT、不进行达标判定；按需配置如 15.0 启用校验）
+    # s2c-rt-threshold-ms: 15.0
     # [POC 9.5] 事务消息性能压测开关（采集吞吐量与 Avg/P99 提交时延）
     enable-perf-tx-test: false
     # 批量发布最大延迟（毫秒）
     batching-max-publish-delay: 10
     # 批量发布最大消息数
     batching-max-messages: 1000
-    # 每个用例执行的持续时长（毫秒，默认 600,000ms = 10分钟）
+    # 单用例压测时长（毫秒。正式测试推荐 600000=10分钟；冒烟验证可设为 10000=10秒或 60000=1分钟）
     test-time-per-case: 600000
     # 性能指标采样输出时间间隔（毫秒，默认 10,000ms = 10秒）
     log-interval: 10000
@@ -286,7 +299,7 @@ tlqcn:
   # 性能压测矩阵用例配置（可配置多组并发/体大小梯度）
   # ==============================================================================
   perf-case-configs:
-    # 用例 1：单生产者、单消费者、小包体 (8 字节)
+    # 用例 1：单生产者、单消费者、单分区、小包体 (8 字节)
     - producer-num: 1
       consumer-num: 1
       topic-partition-num: 1
@@ -294,8 +307,9 @@ tlqcn:
       per-producer-thread-num: 1
       consume-after-send: false
       sync-ack: false
+      # s2c-rt-threshold-ms: 15.0
 
-    # 用例 2：单生产者、单消费者、常规包体 (1024 字节 / 1KB)
+    # 用例 2：单生产者、单消费者、单分区、常规包体 (1024 字节 / 1KB)
     - producer-num: 1
       consumer-num: 1
       topic-partition-num: 1
@@ -303,3 +317,34 @@ tlqcn:
       per-producer-thread-num: 1
       consume-after-send: false
       sync-ack: false
+      # s2c-rt-threshold-ms: 15.0
+
+    # 用例 3：多分区多线程高并发常规包压测（3 分区、2 生产者并发、每生产者 4 线程，共 8 线程并发）
+    - producer-num: 2
+      consumer-num: 2
+      topic-partition-num: 3
+      msg-size: 1024
+      per-producer-thread-num: 4
+      consume-after-send: false
+      sync-ack: false
+      # s2c-rt-threshold-ms: 15.0
+
+    # 用例 4（备选扩展）：大包体吞吐量压测（32KB 大包极限吞吐量，按需取消注释开启）
+    # - producer-num: 2
+    #   consumer-num: 2
+    #   topic-partition-num: 3
+    #   msg-size: 32768
+    #   per-producer-thread-num: 2
+    #   consume-after-send: false
+    #   sync-ack: false
+    #   s2c-rt-threshold-ms: 25.0
+
+    # 用例 5（备选扩展）：先生产后消费模式（独立度量极限发送与极限拉取吞吐量）
+    # - producer-num: 1
+    #   consumer-num: 1
+    #   topic-partition-num: 3
+    #   msg-size: 1024
+    #   per-producer-thread-num: 2
+    #   consume-after-send: true
+    #   sync-ack: false
+    #   s2c-rt-threshold-ms: 15.0

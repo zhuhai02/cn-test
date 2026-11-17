@@ -134,8 +134,8 @@ public class TlqcnProperties {
         private long logInterval;
         private long caseInterval;
         private long closeTime;
-        /** 端到端生产到消费传输时延 (S2C RT) 达标阈值（毫秒），对标 POC 9.3，默认 15.0ms */
-        private double s2cRtThresholdMs = 15.0;
+        /** 端到端生产到消费传输时延 (S2C RT) 达标阈值（毫秒），不设置/<=0 时不进行时延达标判定 */
+        private double s2cRtThresholdMs = 0.0;
     }
 
     @Data
@@ -166,9 +166,9 @@ public class TlqcnProperties {
         private boolean consumeAfterSend;
         private boolean syncAck;
         /**
-         * [POC 9.3] 端到端 S2C 时延达标裁决阈值（毫秒，默认 15.0ms）
+         * [POC 9.3] 端到端 S2C 时延达标裁决阈值（毫秒），不设置/<=0 时不进行时延达标判定
          */
-        private double s2cRtThresholdMs = 15.0;
+        private double s2cRtThresholdMs = 0.0;
     }
 
     @Data

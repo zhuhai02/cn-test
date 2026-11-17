@@ -1196,7 +1196,7 @@
             { label: '压测目标主题 (Topic)', value: c.perfParamConfigs?.topic || 'perf_topic' },
             { label: '单轮执行时长', value: ((c.perfParamConfigs?.testTimePerCase || 600000) / 1000) + ' 秒' },
             { label: '指标采样间隔', value: ((c.perfParamConfigs?.logInterval || 10000) / 1000) + ' 秒' },
-            { label: 'S2C时延达标阈值', value: (c.perfParamConfigs?.s2cRtThresholdMs ?? 15.0) + ' ms' }
+            { label: 'S2C时延达标阈值', value: (c.perfParamConfigs?.s2cRtThresholdMs > 0 ? (c.perfParamConfigs.s2cRtThresholdMs + ' ms') : '未配置 (不作时延判定)') }
           ];
           break;
 
@@ -1301,10 +1301,11 @@
               ${paramKeys.map(k => {
             const labelText = PARAM_LABELS[k] || k;
             const isWide = k === 'sqlExpr' || k === 'delays' || k === 'publicKeyPath' || k === 'privateKeyPath' || k === 'serviceUrl';
+            const placeholder = k === 's2cRtThresholdMs' ? '默认不校验(可填如15.0)' : `参数Key: ${k}`;
             return `
                 <div class="param-group ${isWide ? 'full-width' : ''}">
                   <label title="参数键: ${k}">${labelText} <span style="opacity:0.6;font-size:0.65rem;">(${k})</span></label>
-                  <input type="text" data-case="${c.caseKey}" data-param="${k}" value="${params[k] ?? ''}" title="参数Key: ${k}">
+                  <input type="text" data-case="${c.caseKey}" data-param="${k}" value="${params[k] ?? ''}" placeholder="${placeholder}" title="参数Key: ${k}">
                 </div>
               `;
           }).join('')}
@@ -1495,8 +1496,8 @@
               <input type="number" id="cfg-perf-logInterval" value="${perf.logInterval ?? 10000}">
             </div>
             <div class="form-item">
-              <label>S2C 端到端时延达标阈值 (ms)</label>
-              <input type="number" step="0.1" id="cfg-perf-s2cThreshold" value="${perf.s2cRtThresholdMs ?? 15.0}">
+              <label>S2C 端到端时延达标阈值 (ms, 留空或0表示不作时延判定)</label>
+              <input type="number" step="0.1" id="cfg-perf-s2cThreshold" placeholder="默认不校验(可配置如15.0)" value="${(perf.s2cRtThresholdMs && perf.s2cRtThresholdMs > 0) ? perf.s2cRtThresholdMs : ''}">
             </div>
           </div>
         </div>
@@ -1568,7 +1569,10 @@
         state.config.perfParamConfigs.testTimePerCase = parseInt(document.getElementById('cfg-perf-duration').value) || 600000;
         state.config.perfParamConfigs.logInterval = parseInt(document.getElementById('cfg-perf-logInterval').value) || 10000;
         const elS2c = document.getElementById('cfg-perf-s2cThreshold');
-        if (elS2c) state.config.perfParamConfigs.s2cRtThresholdMs = parseFloat(elS2c.value) || 15.0;
+        if (elS2c) {
+          const val = parseFloat(elS2c.value);
+          state.config.perfParamConfigs.s2cRtThresholdMs = (!isNaN(val) && val > 0) ? val : 0.0;
+        }
 
         showToast('正在保存配置并应用至集群连接与 application.yml ...');
         const res = await fetch('/api/config', {

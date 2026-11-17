@@ -200,7 +200,7 @@ public class TestConfigController {
                 if (src.getTopic() != null && !src.getTopic().isBlank()) target.setTopic(src.getTopic().trim());
                 if (src.getTestTimePerCase() > 0) target.setTestTimePerCase(src.getTestTimePerCase());
                 if (src.getLogInterval() > 0) target.setLogInterval(src.getLogInterval());
-                if (src.getS2cRtThresholdMs() > 0) target.setS2cRtThresholdMs(src.getS2cRtThresholdMs());
+                target.setS2cRtThresholdMs(Math.max(0.0, src.getS2cRtThresholdMs()));
             }
         }
 
@@ -480,7 +480,7 @@ public class TestConfigController {
             case "rotConsumerPullTest" -> "tlqcn.rot-test-config.enabled-consumer-pull-test";
             case "rotConsumerPushTest" -> "tlqcn.rot-test-config.enabled-consumer-push-test";
 
-            case "aotDefaultExchangeTest" -> "tlqcn.aot-test-config.enabled-defaul-exchange-test";
+            case "aotDefaultExchangeTest" -> "tlqcn.aot-test-config.enabled-default-exchange-test";
             case "aotDirectExchangeTest" -> "tlqcn.aot-test-config.enabled-direct-exchange-test";
             case "aotFanoutExchangeTest" -> "tlqcn.aot-test-config.enabled-fanout-exchange-test";
             case "aotTopicExchangeTest" -> "tlqcn.aot-test-config.enabled-topic-exchange-test";

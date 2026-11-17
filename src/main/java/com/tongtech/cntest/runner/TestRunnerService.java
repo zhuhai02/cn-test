@@ -328,7 +328,10 @@ public class TestRunnerService {
                     try { perf.setLogInterval(Long.parseLong(String.valueOf(overrideParams.get("logInterval")))); } catch (Exception ignored) {}
                 }
                 if (overrideParams.containsKey("s2cRtThresholdMs")) {
-                    try { perf.setS2cRtThresholdMs(Double.parseDouble(String.valueOf(overrideParams.get("s2cRtThresholdMs")))); } catch (Exception ignored) {}
+                    try {
+                        String s = String.valueOf(overrideParams.get("s2cRtThresholdMs")).trim();
+                        perf.setS2cRtThresholdMs(s.isEmpty() ? 0.0 : Double.parseDouble(s));
+                    } catch (Exception ignored) {}
                 }
             }
             if (overrideParams.containsKey("topicPartitionNum") || overrideParams.containsKey("partitionNum")) {
@@ -491,7 +494,7 @@ public class TestRunnerService {
         } else if (mode == 3) {
             double defaultThreshold = (c.getS2cRtThresholdMs() > 0) ? c.getS2cRtThresholdMs()
                     : ((tlqcnProperties.getPerfParamConfigs() != null && tlqcnProperties.getPerfParamConfigs().getS2cRtThresholdMs() > 0)
-                    ? tlqcnProperties.getPerfParamConfigs().getS2cRtThresholdMs() : 15.0);
+                    ? tlqcnProperties.getPerfParamConfigs().getS2cRtThresholdMs() : 0.0);
             double s2cThreshold = getDouble(params, "s2cRtThresholdMs", defaultThreshold);
             perfTestService.s2cPerfTest(producerNum, consumerNum, topicPartitionNum,
                     msgSize, perProducerThreadNum, consumeAfterSend, syncAck, s2cThreshold);
@@ -797,10 +800,13 @@ public class TestRunnerService {
                     p.put("perProducerThreadNum", pc.getPerProducerThreadNum());
                 }
                 if ("perfS2cTest".equals(caseKey)) {
-                    double threshold = (tlqcnProperties.getPerfParamConfigs() != null
-                            && tlqcnProperties.getPerfParamConfigs().getS2cRtThresholdMs() > 0)
-                            ? tlqcnProperties.getPerfParamConfigs().getS2cRtThresholdMs() : 15.0;
-                    p.put("s2cRtThresholdMs", threshold);
+                    double threshold = 0.0;
+                    if (perfConfigs != null && !perfConfigs.isEmpty() && perfConfigs.get(0).getS2cRtThresholdMs() > 0) {
+                        threshold = perfConfigs.get(0).getS2cRtThresholdMs();
+                    } else if (tlqcnProperties.getPerfParamConfigs() != null && tlqcnProperties.getPerfParamConfigs().getS2cRtThresholdMs() > 0) {
+                        threshold = tlqcnProperties.getPerfParamConfigs().getS2cRtThresholdMs();
+                    }
+                    p.put("s2cRtThresholdMs", threshold > 0 ? threshold : "");
                 }
                 break;
 

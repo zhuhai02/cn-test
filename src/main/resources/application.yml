@@ -31,6 +31,13 @@ tlqcn:
       check-topic: "persistent://public/default/check_topic"
 
   # ==============================================================================
+  # 统一测试调度全局控制配置
+  # ==============================================================================
+  runner:
+    # 单个用例执行看门狗超时时限（秒），超时自动熔断并判定失败，防止单个用例阻塞拖死批量任务队列
+    watchdog-timeout-sec: 60
+
+  # ==============================================================================
   # TLQ-CN 原生功能测试配置（对应 POC 功能测试各专项）
   # ==============================================================================
   function-test-config:
@@ -194,7 +201,7 @@ tlqcn:
     # [总开关] AMQP 协议测试总开关
     enabled: false
     # AMQP Broker 连接地址 (支持 host:port 或逗号分隔的多节点集群)
-    url: 10.10.22.133:5682
+    url: 10.10.83.85:5682
     topic: aot_test1
     msg-num: 10
     virtual-host: vhost1
@@ -219,7 +226,7 @@ tlqcn:
     # [总开关] Kafka 协议测试总开关
     enabled: false
     # Kafka Bootstrap Servers 连接地址 (支持 host:port 或逗号分隔的多节点集群)
-    url: 10.10.22.133:9292
+    url: 10.10.83.85:9092
     topic: test3
     msg-num: 10
     # Kafka 原生 Producer 同步发送测试
@@ -234,7 +241,7 @@ tlqcn:
     # [总开关] MQTT 协议测试总开关
     enabled: false
     # MQTT Broker 连接地址 (须以 tcp:// 开头)
-    url: tcp://10.10.22.162:15685
+    url: tcp://10.10.83.85:5684
     topic: persistent://public/default/mqtt-topic1
     msg-num: 10
     qos: 1

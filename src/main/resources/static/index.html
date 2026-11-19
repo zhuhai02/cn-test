@@ -767,6 +767,222 @@
       opacity: 1;
       transform: translateY(0);
     }
+
+    /* 连通性预检弹窗样式 */
+    .modal-overlay {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100vw;
+      height: 100vh;
+      background-color: rgba(15, 23, 42, 0.6);
+      backdrop-filter: blur(3px);
+      display: none;
+      justify-content: center;
+      align-items: center;
+      z-index: 1000;
+      opacity: 0;
+      transition: opacity 0.2s ease;
+    }
+
+    .modal-overlay.active {
+      display: flex;
+      opacity: 1;
+    }
+
+    .modal-content {
+      background: var(--color-bg-white);
+      border-radius: 10px;
+      width: 92%;
+      max-width: 1060px;
+      max-height: 86vh;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.25);
+      border: 1px solid var(--color-border-card);
+      overflow: hidden;
+      animation: modalSlideIn 0.25s ease-out;
+    }
+
+    @keyframes modalSlideIn {
+      from { transform: translateY(16px); opacity: 0; }
+      to { transform: translateY(0); opacity: 1; }
+    }
+
+    .modal-header {
+      padding: 16px 20px;
+      background-color: var(--color-bg-table-header);
+      border-bottom: 1px solid var(--color-border-card);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .modal-title {
+      font-size: 1.1rem;
+      font-weight: 700;
+      color: var(--color-brand-dark);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .modal-close-btn {
+      background: transparent;
+      border: none;
+      font-size: 1.6rem;
+      color: var(--color-text-secondary);
+      cursor: pointer;
+      line-height: 1;
+      padding: 0 6px;
+      border-radius: 4px;
+    }
+    .modal-close-btn:hover {
+      color: var(--color-danger);
+      background: rgba(0,0,0,0.05);
+    }
+
+    .modal-toolbar {
+      padding: 12px 20px;
+      background-color: #f8fafc;
+      border-bottom: 1px solid var(--color-border-card);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .conn-stats-pills {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    .conn-pill {
+      font-size: 0.78rem;
+      padding: 3px 10px;
+      border-radius: 9999px;
+      border: 1px solid var(--color-border-base);
+      background: #FFFFFF;
+      color: var(--color-text-regular);
+    }
+    .conn-pill b {
+      font-size: 0.85rem;
+    }
+    .conn-pill.pill-up {
+      border-color: rgba(0, 168, 112, 0.3);
+      background: #ecfdf5;
+      color: #065f46;
+    }
+    .conn-pill.pill-down {
+      border-color: rgba(220, 38, 38, 0.3);
+      background: #fef2f2;
+      color: #991b1b;
+    }
+    .conn-pill.pill-time {
+      border-color: rgba(59, 130, 246, 0.3);
+      background: #eff6ff;
+      color: #1e40af;
+    }
+
+    .conn-actions-right {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .custom-probe-box {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .custom-probe-box input {
+      padding: 6px 10px;
+      font-size: 0.8rem;
+      border: 1px solid var(--color-border-base);
+      border-radius: 4px;
+      width: 230px;
+    }
+
+    .modal-body {
+      padding: 14px 20px;
+      overflow-y: auto;
+      flex: 1;
+    }
+
+    .conn-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.8125rem;
+    }
+    .conn-table th {
+      background-color: var(--color-bg-table-header);
+      color: var(--color-text-main);
+      font-weight: 600;
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 2px solid var(--color-border-tab);
+    }
+    .conn-table td {
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--color-border-card);
+      vertical-align: middle;
+    }
+    .conn-table tr:hover {
+      background-color: #f8fafc;
+    }
+
+    .proto-badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.3px;
+    }
+    .proto-TLQ-CN { background: #e0e7ff; color: #3730a3; }
+    .proto-RocketMQ { background: #ffedd5; color: #9a3412; }
+    .proto-AMQP { background: #dcfce7; color: #166534; }
+    .proto-Kafka { background: #f3e8ff; color: #6b21a8; }
+    .proto-MQTT { background: #cffafe; color: #155e75; }
+    .proto-JMS { background: #fef9c3; color: #854d0e; }
+    .proto-CUSTOM { background: #f1f5f9; color: #334155; }
+
+    .conn-status-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 9999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+    .conn-status-tag.status-up {
+      background-color: #ecfdf5;
+      color: #065f46;
+      border: 1px solid rgba(0, 168, 112, 0.25);
+    }
+    .conn-status-tag.status-down {
+      background-color: #fef2f2;
+      color: #991b1b;
+      border: 1px solid rgba(220, 38, 38, 0.25);
+    }
+    .conn-status-tag.status-none {
+      background-color: #f3f4f6;
+      color: #6b7280;
+      border: 1px solid rgba(156, 163, 175, 0.25);
+    }
+
+    .modal-footer {
+      padding: 10px 20px;
+      background-color: var(--color-bg-table-header);
+      border-top: 1px solid var(--color-border-card);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
   </style>
 </head>
 
@@ -787,6 +1003,9 @@
       </button>
       <button class="btn-danger" id="btnStop" style="display:none;">
         <span>🛑 终止执行</span>
+      </button>
+      <button class="btn-secondary" id="btnCheckConnectivity" onclick="openConnectivityModal()">
+        <span>🔍 端口连通性预检</span>
       </button>
       <button class="btn-secondary" id="btnRefresh">
         <span>🔄 刷新</span>
@@ -904,6 +1123,56 @@
 
   <!-- 提示浮层 -->
   <div id="toast"></div>
+
+  <!-- 多协议网络端口连通性一键预检弹窗 -->
+  <div class="modal-overlay" id="connectivityModal" onclick="closeConnectivityModal(event)">
+    <div class="modal-content" onclick="event.stopPropagation()">
+      <div class="modal-header">
+        <div class="modal-title">
+          <span>🔌 多协议网络端口连通性一键预检</span>
+          <span class="badge-env" id="connHeaderBadge">未探测</span>
+        </div>
+        <button class="modal-close-btn" onclick="closeConnectivityModal()" title="关闭">&times;</button>
+      </div>
+
+      <div class="modal-toolbar">
+        <div class="conn-stats-pills" id="connStatsPills">
+          <span class="conn-pill">总端点: <b id="connTotalCount">--</b></span>
+          <span class="conn-pill pill-up">连通正常: <b id="connUpCount">--</b></span>
+          <span class="conn-pill pill-down">不可达: <b id="connDownCount">--</b></span>
+          <span class="conn-pill pill-time">探测总耗时: <b id="connDuration">--</b></span>
+        </div>
+
+        <div class="conn-actions-right">
+          <div class="custom-probe-box">
+            <input type="text" id="customProbeInput" placeholder="自定义 IP:Port 或 URL" onkeydown="if(event.key==='Enter')doCustomProbe()">
+            <button class="btn-secondary" onclick="doCustomProbe()" style="padding: 5px 10px; font-size: 0.78rem;">
+              <span>探测</span>
+            </button>
+          </div>
+          <button class="btn-primary" id="btnRefreshConn" onclick="runConnectivityCheck()" style="padding: 5px 12px; font-size: 0.8rem;">
+            <span>🔄 重新检测全部端口</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="modal-body" id="connModalBody">
+        <div style="text-align: center; padding: 40px 0; color: var(--color-text-secondary);">
+          <div style="font-size: 2rem; margin-bottom: 10px;">⏳</div>
+          <div>正在并发探测各协议服务端点连通性...</div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <div style="font-size: 0.75rem; color: var(--color-text-secondary);" id="connFooterTime">
+          探测时间: --
+        </div>
+        <button class="btn-secondary" onclick="closeConnectivityModal()" style="padding: 6px 16px;">
+          关闭
+        </button>
+      </div>
+    </div>
+  </div>
 
   <script>
     // 状态管理
@@ -1221,9 +1490,14 @@
           ${itemsHtml}
         </div>
         ${tab !== 'SETTINGS' ? `
-          <button class="endpoint-action-btn" onclick="switchTab('SETTINGS')">
-            <span>⚙️ 修改此协议连接配置</span>
-          </button>
+          <div style="display: flex; gap: 8px;">
+            <button class="endpoint-action-btn" onclick="openConnectivityModal('${tab}')">
+              <span>🔍 探测端口连通性</span>
+            </button>
+            <button class="endpoint-action-btn" onclick="switchTab('SETTINGS')">
+              <span>⚙️ 修改此协议连接配置</span>
+            </button>
+          </div>
         ` : ''}
       `;
     }
@@ -1319,10 +1593,10 @@
           resultHtml = `
             <div class="case-result-box">
               <div style="display:flex; justify-content:space-between;">
-                <span class="result-summary">${result.summary || '执行完毕'}</span>
+                <span class="result-summary">${escapeHtml(result.summary || '执行完毕')}</span>
                 <span style="color:var(--color-primary); font-weight:600;">${result.durationMs ? result.durationMs + 'ms' : ''}</span>
               </div>
-              ${result.errorMessage ? `<div class="result-error">错误: ${result.errorMessage}</div>` : ''}
+              ${result.errorMessage ? `<div class="result-error">错误: ${escapeHtml(result.errorMessage)}</div>` : ''}
             </div>
           `;
         }
@@ -1380,6 +1654,16 @@
       const perf = c.perfParamConfigs || {};
 
       el.configPanel.innerHTML = `
+        <div style="margin-bottom: 20px; padding: 14px 18px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+          <div>
+            <div style="font-weight: 700; color: #1e40af; font-size: 0.95rem;">🔌 多协议网络端口一键连通性预检</div>
+            <div style="font-size: 0.8rem; color: #3b82f6; margin-top: 2px;">在开始测试前一键并发探测所有配置项的网络端口（TLQ-CN、RocketMQ、AMQP、Kafka、MQTT、JMS），排查防火墙阻断或服务未启动问题。</div>
+          </div>
+          <button class="btn-primary" onclick="openConnectivityModal()" style="padding: 8px 16px;">
+            <span>🔍 立即预检所有网络端口</span>
+          </button>
+        </div>
+
         <div class="config-group">
           <div class="config-group-title">1. 集群基础连接配置 (Client)</div>
           <div class="config-form-grid">
@@ -2058,6 +2342,251 @@
     el.btnDownloadLog.addEventListener('click', () => {
       window.open(`/api/logs/download?type=${state.activeLogType}`, '_blank');
     });
+
+    // ==========================================
+    // 多协议网络端口连通性预检功能
+    // ==========================================
+    let connReportData = null;
+
+    function openConnectivityModal(focusProtocol) {
+      const modal = document.getElementById('connectivityModal');
+      if (!modal) return;
+      modal.classList.add('active');
+      runConnectivityCheck(focusProtocol);
+    }
+
+    function closeConnectivityModal(e) {
+      if (e && e.target && e.target.id !== 'connectivityModal' && !e.target.classList.contains('modal-close-btn') && e.target.tagName !== 'BUTTON') {
+        return;
+      }
+      const modal = document.getElementById('connectivityModal');
+      if (modal) modal.classList.remove('active');
+    }
+
+    async function runConnectivityCheck(focusProtocol) {
+      const body = document.getElementById('connModalBody');
+      const badge = document.getElementById('connHeaderBadge');
+      const btnRefresh = document.getElementById('btnRefreshConn');
+      if (btnRefresh) btnRefresh.disabled = true;
+
+      body.innerHTML = `
+        <div style="text-align: center; padding: 48px 0; color: var(--color-text-secondary);">
+          <div style="font-size: 2.2rem; margin-bottom: 12px; animation: spin 1s linear infinite;">🔄</div>
+          <div style="font-size: 0.95rem; font-weight: 500;">正在并发探测各协议服务端点连通性，请稍候...</div>
+        </div>
+      `;
+
+      try {
+        const res = await fetch('/api/connectivity/check');
+        if (!res.ok) throw new Error('网络请求异常: ' + res.status);
+        const report = await res.json();
+        connReportData = report;
+        renderConnectivityTable(report, focusProtocol);
+      } catch (err) {
+        body.innerHTML = `
+          <div style="text-align: center; padding: 40px 0; color: var(--color-danger);">
+            <div style="font-size: 2rem; margin-bottom: 10px;">❌</div>
+            <div>探测服务异常: ${escapeHtml(err.message)}</div>
+          </div>
+        `;
+      } finally {
+        if (btnRefresh) btnRefresh.disabled = false;
+      }
+    }
+
+    function renderConnectivityTable(report, focusProtocol) {
+      const body = document.getElementById('connModalBody');
+      const badge = document.getElementById('connHeaderBadge');
+      document.getElementById('connTotalCount').textContent = report.total;
+      document.getElementById('connUpCount').textContent = report.reachable;
+      document.getElementById('connDownCount').textContent = report.unreachable;
+      document.getElementById('connDuration').textContent = report.checkDurationMs + ' ms';
+      document.getElementById('connFooterTime').textContent = '最后探测时间: ' + (report.checkTime || '--');
+
+      if (report.unreachable === 0 && report.reachable > 0) {
+        badge.textContent = `全部就绪 (${report.reachable}/${report.total})`;
+        badge.style.color = '#008e5f';
+        badge.style.borderColor = 'rgba(0, 168, 112, 0.4)';
+        badge.style.background = '#ecfdf5';
+      } else {
+        badge.textContent = `${report.unreachable} 个端口异常`;
+        badge.style.color = '#dc2626';
+        badge.style.borderColor = 'rgba(220, 38, 38, 0.4)';
+        badge.style.background = '#fef2f2';
+      }
+
+      const items = report.items || [];
+      if (items.length === 0) {
+        body.innerHTML = '<div style="text-align:center; padding:30px; color:#94a3b8;">未发现任何已配置的协议端点</div>';
+        return;
+      }
+
+      const protoMap = { 'FUNCTION': 'TLQ-CN', 'ROT': 'RocketMQ', 'AOT': 'AMQP', 'KOT': 'Kafka', 'MOT': 'MQTT', 'JMS': 'JMS' };
+      const targetProto = protoMap[focusProtocol] || focusProtocol;
+
+      let sortedItems = [...items];
+      if (targetProto) {
+        sortedItems.sort((a, b) => {
+          if (a.protocol === targetProto && b.protocol !== targetProto) return -1;
+          if (a.protocol !== targetProto && b.protocol === targetProto) return 1;
+          return 0;
+        });
+      }
+
+      const rowsHtml = sortedItems.map((item, idx) => {
+        const isNotConfigured = !item.host || item.host === '未配置' || item.port <= 0;
+        let statusTag = '';
+        if (isNotConfigured) {
+          statusTag = '<span class="conn-status-tag status-none">⚪ 未配置</span>';
+        } else if (item.reachable) {
+          statusTag = '<span class="conn-status-tag status-up">🟢 正常 (UP)</span>';
+        } else {
+          statusTag = '<span class="conn-status-tag status-down">🔴 不可达</span>';
+        }
+
+        let latencyText = '--';
+        let latencyStyle = 'color: #94a3b8;';
+        if (item.reachable) {
+          latencyText = item.latencyMs + ' ms';
+          if (item.latencyMs < 10) latencyStyle = 'color: #059669; font-weight: 600;';
+          else if (item.latencyMs < 50) latencyStyle = 'color: #2563eb; font-weight: 600;';
+          else latencyStyle = 'color: #d97706; font-weight: 600;';
+        }
+
+        const diagText = item.reachable
+          ? '<span style="color:#059669;">TCP 握手成功</span>'
+          : (item.error ? `<span style="color:#dc2626;">${escapeHtml(item.error)}</span>` : '<span style="color:#94a3b8;">未配置有效目标</span>');
+
+        const hostPortStr = (item.host && item.port > 0) ? `${item.host}:${item.port}` : (item.rawUrl || '--');
+        const isFocused = targetProto && item.protocol === targetProto;
+
+        return `
+          <tr id="conn-row-${idx}" style="${isFocused ? 'background-color: #f0f7ff;' : ''}">
+            <td>
+              <span class="proto-badge proto-${escapeHtml(item.protocol)}">${escapeHtml(item.protocol)}</span>
+            </td>
+            <td>
+              <div style="font-weight: 600; color: var(--color-brand-dark);">${escapeHtml(item.name)}</div>
+              <div style="font-size: 0.72rem; color: #94a3b8; font-family: monospace;">${escapeHtml(item.configKey || '')}</div>
+            </td>
+            <td>
+              <span style="font-family: monospace; font-size: 0.84rem; font-weight: 500;">${escapeHtml(hostPortStr)}</span>
+            </td>
+            <td id="conn-status-${idx}">${statusTag}</td>
+            <td id="conn-latency-${idx}"><span style="${latencyStyle}">${latencyText}</span></td>
+            <td id="conn-diag-${idx}">${diagText}</td>
+            <td>
+              ${(!isNotConfigured && item.host) ? `
+                <button class="btn-secondary" style="padding: 3px 8px; font-size: 0.75rem;"
+                  onclick="probeSingleRow(${idx}, '${escapeHtml(item.host)}', ${item.port}, '${escapeHtml(item.rawUrl || '')}', '${escapeHtml(item.protocol)}')">
+                  重测
+                </button>
+              ` : '<span style="color:#cbd5e1;">-</span>'}
+            </td>
+          </tr>
+        `;
+      }).join('');
+
+      body.innerHTML = `
+        <table class="conn-table">
+          <thead>
+            <tr>
+              <th style="width: 100px;">协议</th>
+              <th style="width: 250px;">服务端点名称</th>
+              <th style="width: 190px;">目标地址 (Host:Port)</th>
+              <th style="width: 110px;">状态</th>
+              <th style="width: 80px;">耗时</th>
+              <th>诊断信息</th>
+              <th style="width: 65px;">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml}
+          </tbody>
+        </table>
+      `;
+    }
+
+    async function probeSingleRow(idx, host, port, rawUrl, protocol) {
+      const statusEl = document.getElementById(`conn-status-${idx}`);
+      const latencyEl = document.getElementById(`conn-latency-${idx}`);
+      const diagEl = document.getElementById(`conn-diag-${idx}`);
+
+      if (statusEl) statusEl.innerHTML = '<span style="color:var(--color-primary);font-size:0.75rem;">⏳ 探测中...</span>';
+      if (latencyEl) latencyEl.innerHTML = '<span style="color:#94a3b8;">--</span>';
+
+      try {
+        const res = await fetch('/api/connectivity/probe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ host, port, url: rawUrl })
+        });
+        if (res.ok) {
+          const item = await res.json();
+          if (item.reachable) {
+            statusEl.innerHTML = '<span class="conn-status-tag status-up">🟢 正常 (UP)</span>';
+            const costColor = item.latencyMs < 10 ? '#059669' : (item.latencyMs < 50 ? '#2563eb' : '#d97706');
+            latencyEl.innerHTML = `<span style="color:${costColor}; font-weight:600;">${item.latencyMs} ms</span>`;
+            diagEl.innerHTML = '<span style="color:#059669;">TCP 握手成功</span>';
+            showToast(`[${protocol}] ${item.host}:${item.port} 连通正常 (${item.latencyMs}ms)`);
+          } else {
+            statusEl.innerHTML = '<span class="conn-status-tag status-down">🔴 不可达</span>';
+            latencyEl.innerHTML = '<span style="color:#94a3b8;">--</span>';
+            diagEl.innerHTML = `<span style="color:#dc2626;">${escapeHtml(item.error || '连接失败')}</span>`;
+            showToast(`[${protocol}] ${item.host}:${item.port} 探测失败`);
+          }
+        }
+      } catch (err) {
+        if (statusEl) statusEl.innerHTML = '<span class="conn-status-tag status-down">🔴 异常</span>';
+        if (diagEl) diagEl.innerHTML = `<span style="color:#dc2626;">${escapeHtml(err.message)}</span>`;
+      }
+    }
+
+    async function doCustomProbe() {
+      const input = document.getElementById('customProbeInput');
+      const val = input.value.trim();
+      if (!val) {
+        showToast('请输入要探测的 IP:Port 或 URL 地址');
+        return;
+      }
+      showToast(`正在探测: ${val}...`);
+      try {
+        const res = await fetch('/api/connectivity/probe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: val })
+        });
+        if (res.ok) {
+          const item = await res.json();
+          if (item.reachable) {
+            showToast(`✅ [连通正常] ${item.host}:${item.port} 耗时: ${item.latencyMs}ms`);
+          } else {
+            showToast(`❌ [连接失败] ${item.host}:${item.port} - ${item.error || '不可达'}`);
+          }
+          const tbody = document.querySelector('.conn-table tbody');
+          if (tbody) {
+            const statusTag = item.reachable
+              ? '<span class="conn-status-tag status-up">🟢 正常 (UP)</span>'
+              : '<span class="conn-status-tag status-down">🔴 不可达</span>';
+            const latencyColor = item.latencyMs < 10 ? '#059669' : (item.latencyMs < 50 ? '#2563eb' : '#d97706');
+            const newRow = document.createElement('tr');
+            newRow.style.backgroundColor = '#fefce8';
+            newRow.innerHTML = `
+              <td><span class="proto-badge proto-CUSTOM">CUSTOM</span></td>
+              <td><div style="font-weight:600;color:var(--color-brand-dark);">自定义探测</div></td>
+              <td><span style="font-family:monospace;font-size:0.84rem;">${escapeHtml(item.host + ':' + item.port)}</span></td>
+              <td>${statusTag}</td>
+              <td><span style="color:${latencyColor};font-weight:600;">${item.reachable ? item.latencyMs + ' ms' : '--'}</span></td>
+              <td>${item.reachable ? '<span style="color:#059669;">TCP 握手成功</span>' : `<span style="color:#dc2626;">${escapeHtml(item.error || '')}</span>`}</td>
+              <td>-</td>
+            `;
+            tbody.insertBefore(newRow, tbody.firstChild);
+          }
+        }
+      } catch (err) {
+        showToast('探测异常: ' + err.message);
+      }
+    }
 
     // 启动
     window.addEventListener('DOMContentLoaded', init);

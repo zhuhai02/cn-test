@@ -33,7 +33,19 @@ public class TestRunnerService {
     private final TestResultRegistry testResultRegistry;
 
     private final Map<String, TestCaseMeta> registeredCases = new LinkedHashMap<>();
-    private ExecutorService executorService = Executors.newSingleThreadExecutor();
+    private ExecutorService executorService = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "test-runner-dispatcher");
+        t.setDaemon(true);
+        return t;
+    });
+    /**
+     * 单个用例执行工作线程池，配合看门狗超时监控与隔离熔断
+     */
+    private ExecutorService caseWorkerExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "test-case-worker");
+        t.setDaemon(true);
+        return t;
+    });
     private final AtomicBoolean isRunning = new AtomicBoolean(false);
     private volatile Future<?> currentTask = null;
     private volatile String currentRunningCaseKey = null;
@@ -85,6 +97,13 @@ public class TestRunnerService {
      */
     public String getCurrentRunningCaseKey() {
         return currentRunningCaseKey;
+    }
+
+    /**
+     * 获取指定用例的元数据
+     */
+    public TestCaseMeta getCaseMeta(String caseKey) {
+        return registeredCases.get(caseKey);
     }
 
     /**
@@ -180,6 +199,7 @@ public class TestRunnerService {
     public synchronized boolean stopCurrentTest() {
         if (currentTask != null && !currentTask.isDone()) {
             currentTask.cancel(true);
+            recycleWorkerExecutor();
             if (currentRunningCaseKey != null) {
                 testResultRegistry.recordFailure(currentRunningCaseKey, 0, "用户手动终止执行", null);
             }
@@ -187,7 +207,11 @@ public class TestRunnerService {
                 executorService.shutdownNow();
             } catch (Exception ignored) {
             }
-            this.executorService = Executors.newSingleThreadExecutor();
+            this.executorService = Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "test-runner-dispatcher");
+                t.setDaemon(true);
+                return t;
+            });
             isRunning.set(false);
             currentRunningCaseKey = null;
             currentTask = null;
@@ -197,7 +221,49 @@ public class TestRunnerService {
     }
 
     /**
-     * 内部执行单个用例的核心调度逻辑
+     * 重建单个用例执行工作线程池，防止超时阻塞线程污染后续任务
+     */
+    private synchronized void recycleWorkerExecutor() {
+        if (caseWorkerExecutor != null) {
+            try {
+                caseWorkerExecutor.shutdownNow();
+            } catch (Exception ignored) {
+            }
+        }
+        caseWorkerExecutor = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "test-case-worker");
+            t.setDaemon(true);
+            return t;
+        });
+    }
+
+    /**
+     * 计算指定用例的看门狗超时时限 (毫秒)
+     */
+    private long calculateWatchdogTimeoutMs(TestCaseMeta meta, Map<String, Object> params) {
+        if (params != null && params.containsKey("watchdogTimeoutSec")) {
+            try {
+                long sec = Long.parseLong(String.valueOf(params.get("watchdogTimeoutSec")));
+                if (sec > 0) return sec * 1000L;
+            } catch (Exception ignored) {
+            }
+        }
+        if (meta != null && "PERF".equalsIgnoreCase(meta.getCategory())) {
+            long testDurationMs = 600_000L;
+            if (params != null && params.containsKey("testTimePerCase")) {
+                try {
+                    testDurationMs = Long.parseLong(String.valueOf(params.get("testTimePerCase")));
+                } catch (Exception ignored) {
+                }
+            }
+            // 压测场景缓冲 60 秒用于资源释放与统计收敛
+            return testDurationMs + 60_000L;
+        }
+        return tlqcnProperties.getWatchdogTimeoutSec() * 1000L;
+    }
+
+    /**
+     * 内部执行单个用例的核心调度逻辑（具备看门狗超时熔断与专有日志捕获）
      */
     private void executeInternal(String caseKey, Map<String, Object> overrideParams) {
         TestCaseMeta meta = registeredCases.get(caseKey);
@@ -210,13 +276,36 @@ public class TestRunnerService {
         }
         applyOverrideParams(caseKey, effectiveParams);
 
+        long watchdogTimeoutMs = calculateWatchdogTimeoutMs(meta, effectiveParams);
         testResultRegistry.startRunning(caseKey, effectiveParams);
         TestLogHelper.recordSummary(null);
         TestLogHelper.getAndClearPass();
         long start = System.currentTimeMillis();
+
         try {
-            log.info("========== [TestRunner] 开始调度用例: {} ({}) ==========", meta.getName(), caseKey);
-            dispatchCase(caseKey, effectiveParams);
+            log.info("========== [TestRunner] 开始调度用例: {} ({}) [看门狗时限: {}s] ==========",
+                    meta.getName(), caseKey, watchdogTimeoutMs / 1000);
+
+            // 提交至工作线程池并接受看门狗超时守护
+            Future<?> workerFuture = caseWorkerExecutor.submit(() -> {
+                dispatchCase(caseKey, effectiveParams);
+            });
+
+            try {
+                workerFuture.get(watchdogTimeoutMs, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException te) {
+                workerFuture.cancel(true);
+                long duration = System.currentTimeMillis() - start;
+                String timeoutSummary = String.format("用例执行超时熔断: 耗时超过看门狗时限 %d 秒", watchdogTimeoutMs / 1000);
+                log.error("========== [TestRunner] {} : {} ({}) ==========", timeoutSummary, meta.getName(), caseKey);
+                testResultRegistry.recordFailure(caseKey, duration, timeoutSummary, effectiveParams);
+                recycleWorkerExecutor();
+                return;
+            } catch (ExecutionException ee) {
+                Throwable cause = ee.getCause() != null ? ee.getCause() : ee;
+                throw cause;
+            }
+
             long duration = System.currentTimeMillis() - start;
             String detailedSummary = TestLogHelper.getAndClearSummary();
             Boolean pass = TestLogHelper.getAndClearPass();

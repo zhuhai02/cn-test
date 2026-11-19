@@ -34,6 +34,23 @@ public class TlqcnProperties {
 
     private JmsTestConfig jmsTestConfig;
 
+    /**
+     * 统一测试调度全局控制配置
+     */
+    private RunnerConfig runner = new RunnerConfig();
+
+    public int getWatchdogTimeoutSec() {
+        return (runner != null && runner.getWatchdogTimeoutSec() > 0) ? runner.getWatchdogTimeoutSec() : 60;
+    }
+
+    @Data
+    public static class RunnerConfig {
+        /**
+         * 单个用例执行看门狗超时时限（秒），默认 60 秒
+         */
+        private int watchdogTimeoutSec = 60;
+    }
+
 
     @Data
     public static class Client {

@@ -3,6 +3,7 @@ package com.tongtech.cntest.service;
 import com.tongtech.cntest.config.TlqcnProperties;
 import com.tongtech.cntest.model.ConnectivityItem;
 import com.tongtech.cntest.model.ConnectivityReport;
+import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -34,6 +35,13 @@ public class ConnectivityService {
             t.setDaemon(true);
             return t;
         });
+    }
+
+    @PreDestroy
+    public void destroy() {
+        if (this.checkExecutor != null) {
+            this.checkExecutor.shutdownNow();
+        }
     }
 
     /**

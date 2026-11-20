@@ -62,6 +62,7 @@ public class TestResultRegistry {
     public void recordFailure(String caseKey, long durationMs, String errorMessage, Map<String, Object> params) {
         TestResult prev = latestResults.get(caseKey);
         String startTime = (prev != null && prev.getStartTime() != null) ? prev.getStartTime() : LocalDateTime.now().format(FORMATTER);
+        String summary = (errorMessage != null && !errorMessage.isBlank()) ? errorMessage : "执行异常失败";
         TestResult result = TestResult.builder()
                 .caseKey(caseKey)
                 .status("FAILED")
@@ -69,7 +70,7 @@ public class TestResultRegistry {
                 .endTime(LocalDateTime.now().format(FORMATTER))
                 .durationMs(durationMs)
                 .executedParams(params != null ? new HashMap<>(params) : (prev != null ? prev.getExecutedParams() : Collections.emptyMap()))
-                .summary("执行异常失败")
+                .summary(summary)
                 .errorMessage(errorMessage)
                 .build();
 

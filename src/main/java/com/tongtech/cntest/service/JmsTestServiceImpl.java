@@ -11,6 +11,7 @@ import org.slf4j.Marker;
 import org.slf4j.MarkerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import jakarta.annotation.PreDestroy;
 
 import java.util.Date;
 import java.util.HashMap;
@@ -70,6 +71,7 @@ public class JmsTestServiceImpl implements JmsTestService {
         return context;
     }
 
+    @PreDestroy
     public synchronized void closeContext() {
         if (context != null) {
             try {

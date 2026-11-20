@@ -161,9 +161,169 @@
 
     /* 主容器 */
     .container {
-      max-width: 1440px;
+      max-width: 1680px;
       margin: 0 auto;
-      padding: 24px;
+      padding: 20px 24px;
+    }
+
+    /* 左右分栏布局 */
+    .app-layout {
+      display: flex;
+      align-items: flex-start;
+      gap: 20px;
+    }
+
+    /* 侧边纵向导航栏 */
+    .sidebar-nav {
+      width: 270px;
+      min-width: 270px;
+      background: var(--color-bg-white);
+      border: 1px solid var(--color-border-card);
+      border-radius: 8px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      position: sticky;
+      top: 76px;
+      max-height: calc(100vh - 96px);
+      overflow-y: auto;
+      z-index: 10;
+    }
+
+    .sidebar-header {
+      padding: 14px 16px 10px;
+      border-bottom: 1px solid var(--color-border-card);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .sidebar-title {
+      font-size: 0.8125rem;
+      font-weight: 700;
+      color: var(--color-text-secondary);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .sidebar-menu {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 10px 8px;
+    }
+
+    .tab-btn {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--color-text-regular);
+      font-size: 0.875rem;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+      transition: all 0.18s ease;
+      user-select: none;
+      outline: none;
+    }
+
+    .tab-btn:hover {
+      background-color: #f1f5f9;
+      color: var(--color-primary);
+    }
+
+    .tab-btn.active {
+      background-color: var(--color-brand-dark);
+      color: #FFFFFF;
+      border-color: var(--color-brand-dark);
+      font-weight: 600;
+      box-shadow: 0 2px 6px rgba(76, 99, 143, 0.25);
+    }
+
+    .tab-btn .tab-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      pointer-events: none;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .tab-btn .tab-badge {
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 9999px;
+      background: #e2e8f0;
+      color: #475569;
+      transition: all 0.18s ease;
+      pointer-events: none;
+      white-space: nowrap;
+    }
+
+    .tab-btn.active .tab-badge {
+      background: rgba(255, 255, 255, 0.25);
+      color: #FFFFFF;
+    }
+
+    .tab-btn:hover:not(.active) .tab-badge {
+      background: #cbd5e1;
+      color: var(--color-text-main);
+    }
+
+    .sidebar-divider {
+      height: 1px;
+      background: var(--color-border-card);
+      margin: 6px 4px;
+    }
+
+    .tab-btn-config {
+      margin-top: 2px;
+    }
+
+    .sidebar-footer {
+      padding: 12px 14px;
+      border-top: 1px solid var(--color-border-card);
+      background-color: #fafbfd;
+      border-radius: 0 0 8px 8px;
+    }
+
+    .sidebar-tip {
+      font-size: 0.75rem;
+      color: var(--color-text-secondary);
+      line-height: 1.45;
+    }
+
+    /* 右侧主内容区域 */
+    .main-content {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    @media (max-width: 1024px) {
+      .app-layout {
+        flex-direction: column;
+      }
+      .sidebar-nav {
+        width: 100%;
+        min-width: 100%;
+        position: static;
+        max-height: none;
+      }
+      .sidebar-menu {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      }
     }
 
     /* 指标统计栏 */
@@ -171,7 +331,7 @@
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
       gap: 16px;
-      margin-bottom: 24px;
+      margin-bottom: 0;
     }
 
     .stat-card {
@@ -215,40 +375,6 @@
       color: var(--color-warning);
     }
 
-    /* 分类标签导航 */
-    .tabs-nav {
-      display: flex;
-      gap: 8px;
-      border-bottom: 2px solid var(--color-border-tab);
-      margin-bottom: 20px;
-      overflow-x: auto;
-      padding-bottom: 2px;
-    }
-
-    .tab-btn {
-      background: transparent;
-      color: var(--color-text-regular);
-      border: 1px solid transparent;
-      padding: 9px 18px;
-      font-size: 0.9375rem;
-      font-weight: 600;
-      border-radius: 6px 6px 0 0;
-      white-space: nowrap;
-      transition: all 0.2s ease;
-    }
-
-    .tab-btn:hover {
-      color: var(--color-primary);
-      background: var(--color-bg-table-header);
-    }
-
-    .tab-btn.active {
-      background-color: var(--color-brand-dark);
-      color: #FFFFFF;
-      border-color: var(--color-brand-dark);
-      box-shadow: 0 2px 4px rgba(76, 99, 143, 0.25);
-    }
-
     /* 协议当前连接参数横幅 */
     .protocol-endpoint-bar {
       background: var(--color-bg-white);
@@ -256,7 +382,7 @@
       border-left: 4px solid var(--color-primary);
       border-radius: 6px;
       padding: 10px 16px;
-      margin-bottom: 16px;
+      margin-bottom: 0;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -1016,75 +1142,117 @@
     </div>
   </header>
 
-  <!-- 主体区域 -->
-  <main class="container">
+  <!-- 主体区域：左侧纵向导航 + 右侧主内容 -->
+  <main class="container app-layout">
 
-    <!-- 统计指标卡 -->
-    <section class="stats-bar">
-      <div class="stat-card">
-        <span class="stat-title">已注册用例总数</span>
-        <div class="stat-value stat-total" id="statTotal">--</div>
+    <!-- 侧边纵向分类导航 -->
+    <aside class="sidebar-nav">
+      <div class="sidebar-header">
+        <span class="sidebar-title">测试协议与模块导航</span>
       </div>
-      <div class="stat-card">
-        <span class="stat-title">执行成功用例</span>
-        <div class="stat-value stat-success" id="statSuccess">0</div>
-      </div>
-      <div class="stat-card">
-        <span class="stat-title">执行失败用例</span>
-        <div class="stat-value stat-failed" id="statFailed">0</div>
-      </div>
-      <div class="stat-card">
-        <span class="stat-title">正在执行状态</span>
-        <div class="stat-value stat-running" id="statRunning">空闲</div>
-      </div>
-    </section>
-
-    <!-- 分类标签导航 -->
-    <nav class="tabs-nav">
-      <button class="tab-btn active" data-tab="FUNCTION">📌 原生功能测试 (27项)</button>
-      <button class="tab-btn" data-tab="ROT">🚀 RocketMQ 适配 (Rot)</button>
-      <button class="tab-btn" data-tab="AOT">🐇 AMQP 适配 (Aot)</button>
-      <button class="tab-btn" data-tab="KOT">⚡ Kafka 适配 (Kot)</button>
-      <button class="tab-btn" data-tab="MOT">📡 MQTT 适配 (Mot)</button>
-      <button class="tab-btn" data-tab="JMS">☕ JMS 规范 (Jms)</button>
-      <button class="tab-btn" data-tab="PERF">📊 性能基准压测 (Perf)</button>
-      <button class="tab-btn" data-tab="SETTINGS">⚙️ 全局集群与连接配置</button>
-    </nav>
-
-    <!-- 协议连接参数动态信息条 -->
-    <div class="protocol-endpoint-bar" id="endpointBar"></div>
-
-    <!-- 工具过滤栏 -->
-    <div class="toolbar" id="toolbarArea">
-      <div class="search-box">
-        <input type="text" id="searchInput" placeholder="搜索测试用例名称、POC章节或Key...">
-      </div>
-      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-        <label class="switch-label" style="font-weight: 600; color: var(--color-text-main); user-select: none;">
-          <input type="checkbox" id="masterCheck">
-          <span>全选当前页 (<span id="currentCount">0</span>项)</span>
-        </label>
-        <span
-          style="font-size:0.8125rem; color:var(--color-brand-dark); background:var(--color-primary-light); padding:4px 10px; border-radius:4px; border:1px solid rgba(74, 117, 187, 0.25);">
-          已选 <span id="selectedCount" style="color:var(--color-primary); font-weight:700;">0</span> 项
-        </span>
-        <button class="btn-secondary" id="btnSelectAll">全选本页</button>
-        <button class="btn-secondary" id="btnUnselectAll">取消全选</button>
-        <button class="btn-primary" id="btnRunSelected" disabled>
-          <span>⚡ 批量执行选中项</span>
+      <div class="sidebar-menu">
+        <button class="tab-btn active" data-tab="FUNCTION">
+          <span class="tab-label">📌 原生功能测试</span>
+          <span class="tab-badge">28项</span>
         </button>
-        <button class="btn-secondary" id="btnClearResults">清空结果看板</button>
+        <button class="tab-btn" data-tab="ROT">
+          <span class="tab-label">🚀 RocketMQ 适配</span>
+          <span class="tab-badge">5项</span>
+        </button>
+        <button class="tab-btn" data-tab="AOT">
+          <span class="tab-label">🐇 AMQP 适配</span>
+          <span class="tab-badge">4项</span>
+        </button>
+        <button class="tab-btn" data-tab="KOT">
+          <span class="tab-label">⚡ Kafka 适配</span>
+          <span class="tab-badge">2项</span>
+        </button>
+        <button class="tab-btn" data-tab="MOT">
+          <span class="tab-label">📡 MQTT 适配</span>
+          <span class="tab-badge">1项</span>
+        </button>
+        <button class="tab-btn" data-tab="JMS">
+          <span class="tab-label">☕ JMS 规范</span>
+          <span class="tab-badge">4项</span>
+        </button>
+        <button class="tab-btn" data-tab="PERF">
+          <span class="tab-label">📊 性能基准压测</span>
+          <span class="tab-badge">4项</span>
+        </button>
+
+        <div class="sidebar-divider"></div>
+
+        <button class="tab-btn tab-btn-config" data-tab="SETTINGS">
+          <span class="tab-label">⚙️ 全局集群与连接配置</span>
+        </button>
       </div>
-    </div>
 
-    <!-- 用例展示卡片网格 -->
-    <section class="case-grid" id="caseGrid">
-      <!-- 动态通过 JS 渲染用例卡片 -->
-    </section>
+      <div class="sidebar-footer">
+        <div class="sidebar-tip">
+          💡 点击左侧协议切换对应测试用例，右侧支持快捷预检与执行。
+        </div>
+      </div>
+    </aside>
 
-    <!-- 全局配置面板（Tab = SETTINGS 时展示） -->
-    <section class="config-panel" id="configPanel" style="display:none;">
-      <!-- 动态渲染全局配置表单 -->
+    <!-- 右侧主体内容区域 -->
+    <section class="main-content">
+
+      <!-- 统计指标卡 -->
+      <section class="stats-bar">
+        <div class="stat-card">
+          <span class="stat-title">已注册用例总数</span>
+          <div class="stat-value stat-total" id="statTotal">--</div>
+        </div>
+        <div class="stat-card">
+          <span class="stat-title">执行成功用例</span>
+          <div class="stat-value stat-success" id="statSuccess">0</div>
+        </div>
+        <div class="stat-card">
+          <span class="stat-title">执行失败用例</span>
+          <div class="stat-value stat-failed" id="statFailed">0</div>
+        </div>
+        <div class="stat-card">
+          <span class="stat-title">正在执行状态</span>
+          <div class="stat-value stat-running" id="statRunning">空闲</div>
+        </div>
+      </section>
+
+      <!-- 协议连接参数动态信息条 -->
+      <div class="protocol-endpoint-bar" id="endpointBar"></div>
+
+      <!-- 工具过滤栏 -->
+      <div class="toolbar" id="toolbarArea">
+        <div class="search-box">
+          <input type="text" id="searchInput" placeholder="搜索测试用例名称、POC章节或Key...">
+        </div>
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+          <label class="switch-label" style="font-weight: 600; color: var(--color-text-main); user-select: none;">
+            <input type="checkbox" id="masterCheck">
+            <span>全选当前页 (<span id="currentCount">0</span>项)</span>
+          </label>
+          <span
+            style="font-size:0.8125rem; color:var(--color-brand-dark); background:var(--color-primary-light); padding:4px 10px; border-radius:4px; border:1px solid rgba(74, 117, 187, 0.25);">
+            已选 <span id="selectedCount" style="color:var(--color-primary); font-weight:700;">0</span> 项
+          </span>
+          <button class="btn-secondary" id="btnSelectAll">全选本页</button>
+          <button class="btn-secondary" id="btnUnselectAll">取消全选</button>
+          <button class="btn-primary" id="btnRunSelected" disabled>
+            <span>⚡ 批量执行选中项</span>
+          </button>
+          <button class="btn-secondary" id="btnClearResults">清空结果看板</button>
+        </div>
+      </div>
+
+      <!-- 用例展示卡片网格 -->
+      <section class="case-grid" id="caseGrid">
+        <!-- 动态通过 JS 渲染用例卡片 -->
+      </section>
+
+      <!-- 全局配置面板（Tab = SETTINGS 时展示） -->
+      <section class="config-panel" id="configPanel" style="display:none;">
+        <!-- 动态渲染全局配置表单 -->
+      </section>
+
     </section>
 
   </main>
@@ -1331,12 +1499,17 @@
         const tab = btn.getAttribute('data-tab');
         if (tab === 'SETTINGS') return;
         const cnt = counts[tab] || 0;
-        let baseText = btn.getAttribute('data-base-text');
-        if (!baseText) {
-          baseText = btn.textContent.replace(/\(.*?\)/, '').trim();
-          btn.setAttribute('data-base-text', baseText);
+        const badge = btn.querySelector('.tab-badge');
+        if (badge) {
+          badge.textContent = `${cnt}项`;
+        } else {
+          let baseText = btn.getAttribute('data-base-text');
+          if (!baseText) {
+            baseText = btn.textContent.replace(/\(.*?\)/, '').trim();
+            btn.setAttribute('data-base-text', baseText);
+          }
+          btn.textContent = `${baseText} (${cnt}项)`;
         }
-        btn.textContent = `${baseText} (${cnt}项)`;
       });
     }
 

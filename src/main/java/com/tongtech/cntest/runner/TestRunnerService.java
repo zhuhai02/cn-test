@@ -11,6 +11,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -267,6 +268,11 @@ public class TestRunnerService {
      */
     private void executeInternal(String caseKey, Map<String, Object> overrideParams) {
         TestCaseMeta meta = registeredCases.get(caseKey);
+        if (meta == null) {
+            log.error("========== [TestRunner] 未找到注册用例: {} ==========", caseKey);
+            testResultRegistry.recordFailure(caseKey, 0, "未注册的用例Key: " + caseKey, overrideParams);
+            return;
+        }
         Map<String, Object> effectiveParams = new LinkedHashMap<>();
         if (meta.getParams() != null) {
             effectiveParams.putAll(meta.getParams());
@@ -1022,5 +1028,25 @@ public class TestRunnerService {
         if (meta != null) {
             meta.setEnabled(enabled);
         }
+    }
+
+    /**
+     * 容器销毁或服务卸载时优雅关闭调度线程池与用例看门狗工作线程
+     */
+    @PreDestroy
+    public synchronized void destroy() {
+        if (caseWorkerExecutor != null) {
+            try {
+                caseWorkerExecutor.shutdownNow();
+            } catch (Exception ignored) {
+            }
+        }
+        if (executorService != null) {
+            try {
+                executorService.shutdownNow();
+            } catch (Exception ignored) {
+            }
+        }
+        log.info("[TestRunner] 调度引擎与工作线程池已安全释放");
     }
 }

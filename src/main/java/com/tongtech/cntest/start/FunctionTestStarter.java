@@ -19,7 +19,9 @@ public class FunctionTestStarter {
     @Autowired
     public FunctionTestStarter(FunctionTestService functionTestService, TlqcnProperties tlqcnProperties) {
         this.functionTestService = functionTestService;
-        this.enabled = tlqcnProperties.getFunctionTestConfig().isEnabled();
+        this.enabled = tlqcnProperties != null
+                && tlqcnProperties.getFunctionTestConfig() != null
+                && tlqcnProperties.getFunctionTestConfig().isEnabled();
     }
 
     @EventListener(ApplicationReadyEvent.class)

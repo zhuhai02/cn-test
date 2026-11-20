@@ -37,11 +37,11 @@ public class ProtocolTestStart {
         this.kotTestService = kotTestService;
         this.motTestService = motTestService;
         this.jmsTestService = jmsTestService;
-        this.rotEnabled = tlqcnProperties.getRotTestConfig().isEnabled();
-        this.aotEnabled = tlqcnProperties.getAotTestConfig().isEnabled();
-        this.kotEnabled = tlqcnProperties.getKotTestConfig().isEnabled();
-        this.motEnabled = tlqcnProperties.getMotTestConfig().isEnabled();
-        this.jmsEnabled = tlqcnProperties.getJmsTestConfig().isEnabled();
+        this.rotEnabled = tlqcnProperties != null && tlqcnProperties.getRotTestConfig() != null && tlqcnProperties.getRotTestConfig().isEnabled();
+        this.aotEnabled = tlqcnProperties != null && tlqcnProperties.getAotTestConfig() != null && tlqcnProperties.getAotTestConfig().isEnabled();
+        this.kotEnabled = tlqcnProperties != null && tlqcnProperties.getKotTestConfig() != null && tlqcnProperties.getKotTestConfig().isEnabled();
+        this.motEnabled = tlqcnProperties != null && tlqcnProperties.getMotTestConfig() != null && tlqcnProperties.getMotTestConfig().isEnabled();
+        this.jmsEnabled = tlqcnProperties != null && tlqcnProperties.getJmsTestConfig() != null && tlqcnProperties.getJmsTestConfig().isEnabled();
     }
 
     @EventListener(ApplicationReadyEvent.class)

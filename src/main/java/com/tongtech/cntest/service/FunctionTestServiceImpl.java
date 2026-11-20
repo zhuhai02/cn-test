@@ -18,6 +18,7 @@ import org.slf4j.Marker;
 import org.slf4j.MarkerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import jakarta.annotation.PreDestroy;
 
 import java.io.File;
 import java.lang.management.ManagementFactory;
@@ -2575,9 +2576,10 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             for (long i = 0; i < batchSize; i++) {
                 producer.sendAsync(i);
             }
+            producer.flush();
             long sendDuration = System.currentTimeMillis() - sendStart;
-            log.info(FUNCTION_TEST, "批量发送完成，耗时: {}ms, 吞吐: {%.1f}条/s",
-                    sendDuration, sendDuration > 0 ? (double) batchSize * 1000 / sendDuration : 0);
+            log.info(FUNCTION_TEST, "批量发送完成，耗时: {}ms, 吞吐: {}条/s",
+                    sendDuration, sendDuration > 0 ? String.format("%.1f", (double) batchSize * 1000 / sendDuration) : "0");
 
             TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "等待批量消费端全部签收...");
             boolean completed = receiveLatch.await(60, TimeUnit.SECONDS);
@@ -3045,5 +3047,28 @@ public class FunctionTestServiceImpl implements FunctionTestService {
             t = t.getCause();
         }
         return false;
+    }
+
+    /**
+     * 容器销毁或服务卸载时释放动态构建的私有客户端与管理端
+     */
+    @PreDestroy
+    public synchronized void destroy() {
+        if (this.tlqcnClient != null && this.tlqcnClient != initialSpringClient) {
+            try {
+                this.tlqcnClient.close();
+                log.info(FUNCTION_TEST, "FunctionTestServiceImpl 动态私有 TlqcnClient 已释放");
+            } catch (Exception e) {
+                log.warn(FUNCTION_TEST, "关闭私有 TlqcnClient 异常: {}", e.getMessage());
+            }
+        }
+        if (this.tlqcnAdmin != null && this.tlqcnAdmin != initialSpringAdmin) {
+            try {
+                this.tlqcnAdmin.close();
+                log.info(FUNCTION_TEST, "FunctionTestServiceImpl 动态私有 TlqcnAdmin 已释放");
+            } catch (Exception e) {
+                log.warn(FUNCTION_TEST, "关闭私有 TlqcnAdmin 异常: {}", e.getMessage());
+            }
+        }
     }
 }

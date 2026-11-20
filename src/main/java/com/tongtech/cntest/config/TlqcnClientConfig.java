@@ -1,6 +1,5 @@
 package com.tongtech.cntest.config;
 
-
 import com.tongtech.tlqcn.client.admin.TlqcnAdmin;
 import com.tongtech.tlqcn.client.api.AuthenticationFactory;
 import com.tongtech.tlqcn.client.api.ClientBuilder;
@@ -19,17 +18,21 @@ public class TlqcnClientConfig {
 
     private final TlqcnProperties tlqcnProperties;
 
-
-
     @Bean
     public TlqcnAdmin tlqcnAdmin() throws TlqcnClientException {
+        if (tlqcnProperties == null || tlqcnProperties.getClient() == null
+                || tlqcnProperties.getClient().getServiceHttpUrl() == null
+                || tlqcnProperties.getClient().getServiceHttpUrl().isBlank()) {
+            return null;
+        }
         return TlqcnAdmin.builder()
-                .serviceHttpUrl(tlqcnProperties.getClient().getServiceHttpUrl())
+                .serviceHttpUrl(tlqcnProperties.getClient().getServiceHttpUrl().trim())
                 .build();
-
     }
+
     /**
      * 单例类型TlqcnClient，适用于生产者的创建，和使用receive接口消费的消费者使用
+     * 
      * @return
      * @throws TlqcnClientException
      */
@@ -45,8 +48,7 @@ public class TlqcnClientConfig {
         // 配置认证
         if (tlqcnProperties.getClient().getAuthentication().isEnabled()) {
             builder.authentication(
-                AuthenticationFactory.token(tlqcnProperties.getClient().getAuthentication().getToken())
-            );
+                    AuthenticationFactory.token(tlqcnProperties.getClient().getAuthentication().getToken()));
         }
 
         // 配置io线程数，默认为CPU核数。

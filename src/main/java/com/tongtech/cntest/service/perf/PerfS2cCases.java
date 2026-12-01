@@ -67,7 +67,6 @@ public class PerfS2cCases extends PerfTestSupport {
 
     private void s2cPerfTest(int producerNum, int consumerNum, int topicPartitionNum, int msgSize,
                             int perProducerThreadNum, boolean consumeAfterSend, boolean syncAck, double s2cRtThresholdMs) {
-        refreshParams();
         double effectiveThreshold = s2cRtThresholdMs > 0 ? s2cRtThresholdMs : (this.s2cRtThresholdMs > 0 ? this.s2cRtThresholdMs : 0.0);
         boolean validateLatency = effectiveThreshold > 0;
         this.currentS2cThresholdMs = effectiveThreshold;

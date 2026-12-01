@@ -70,7 +70,6 @@ public class PerfSyncCases extends PerfTestSupport {
      */
     private void syncPerfTest(int producerNum, int consumerNum, int topicPartitionNum, int msgSize,
                              int perProducerThreadNum, boolean consumeAfterSend, boolean syncAck) {
-        refreshParams();
         long testStartTime = System.currentTimeMillis();
         long testTime = this.testTimePerCase > 0 ? this.testTimePerCase : 10000;
         int actualProducerNum = Math.max(1, producerNum);

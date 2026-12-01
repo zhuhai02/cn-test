@@ -2,6 +2,9 @@ package com.tongtech.cntest.service;
 
 import com.rabbitmq.client.*;
 import com.tongtech.cntest.config.TlqcnProperties;
+import com.tongtech.cntest.runner.annotation.CaseCategory;
+import com.tongtech.cntest.runner.annotation.Param;
+import com.tongtech.cntest.runner.annotation.TestCase;
 import com.tongtech.cntest.service.api.AotTestService;
 import com.tongtech.cntest.utils.TestLogHelper;
 import org.apache.commons.lang3.StringUtils;
@@ -217,6 +220,13 @@ public class AotTestServiceImpl implements AotTestService {
     }
 
     @Override
+    @TestCase(key = "aotDefaultExchangeTest", name = "AMQP 默认交换机路由", category = CaseCategory.AOT, poc = "POC 4.1",
+            desc = "RabbitMQ 原生 client 发送到默认交换机并路由到同名队列", switchKey = "enabled-default-exchange-test", params = {
+        @Param(key = "virtualHost", cfg = "tlqcn.aot-test-config.virtual-host", fallback = "/"),
+        @Param(key = "username", cfg = "tlqcn.aot-test-config.username", fallback = "guest"),
+        @Param(key = "exchange", cfg = "tlqcn.aot-test-config.exchange-name"),
+        @Param(key = "queue", cfg = "tlqcn.aot-test-config.queue-name"),
+        @Param(key = "msgNum", cfg = "tlqcn.aot-test-config.msg-num") })
     public void defaultExchangeTest() {
         refreshParams();
         long startTime = System.currentTimeMillis();
@@ -303,6 +313,14 @@ public class AotTestServiceImpl implements AotTestService {
     }
 
     @Override
+    @TestCase(key = "aotDirectExchangeTest", name = "AMQP 直连交换机路由", category = CaseCategory.AOT, poc = "POC 4.2",
+            desc = "Direct Exchange 精准 routingKey 绑定路由", switchKey = "enabled-direct-exchange-test", params = {
+        @Param(key = "virtualHost", cfg = "tlqcn.aot-test-config.virtual-host", fallback = "/"),
+        @Param(key = "username", cfg = "tlqcn.aot-test-config.username", fallback = "guest"),
+        @Param(key = "exchange", cfg = "tlqcn.aot-test-config.exchange-name"),
+        @Param(key = "queue", cfg = "tlqcn.aot-test-config.queue-name"),
+        @Param(key = "msgNum", cfg = "tlqcn.aot-test-config.msg-num"),
+        @Param(key = "routingKey", cfg = "tlqcn.aot-test-config.routing-keys", fallback = "test.key") })
     public void directExchangeTest() {
         refreshParams();
         long startTime = System.currentTimeMillis();
@@ -428,6 +446,13 @@ public class AotTestServiceImpl implements AotTestService {
     }
 
     @Override
+    @TestCase(key = "aotFanoutExchangeTest", name = "AMQP 广播交换机路由", category = CaseCategory.AOT, poc = "POC 4.3",
+            desc = "Fanout Exchange 忽略路由键广播到所有绑定队列", switchKey = "enabled-fanout-exchange-test", params = {
+        @Param(key = "virtualHost", cfg = "tlqcn.aot-test-config.virtual-host", fallback = "/"),
+        @Param(key = "username", cfg = "tlqcn.aot-test-config.username", fallback = "guest"),
+        @Param(key = "exchange", cfg = "tlqcn.aot-test-config.exchange-name"),
+        @Param(key = "queue", cfg = "tlqcn.aot-test-config.queue-name"),
+        @Param(key = "msgNum", cfg = "tlqcn.aot-test-config.msg-num") })
     public void fanoutExchangeTest() {
         refreshParams();
         long startTime = System.currentTimeMillis();
@@ -561,6 +586,14 @@ public class AotTestServiceImpl implements AotTestService {
     }
 
     @Override
+    @TestCase(key = "aotTopicExchangeTest", name = "AMQP 通配符主题路由", category = CaseCategory.AOT, poc = "POC 4.4",
+            desc = "Topic Exchange 基于 * 和 # 通配符模糊匹配路由", switchKey = "enabled-topic-exchange-test", params = {
+        @Param(key = "virtualHost", cfg = "tlqcn.aot-test-config.virtual-host", fallback = "/"),
+        @Param(key = "username", cfg = "tlqcn.aot-test-config.username", fallback = "guest"),
+        @Param(key = "exchange", cfg = "tlqcn.aot-test-config.exchange-name"),
+        @Param(key = "queue", cfg = "tlqcn.aot-test-config.queue-name"),
+        @Param(key = "msgNum", cfg = "tlqcn.aot-test-config.msg-num"),
+        @Param(key = "routingKey", cfg = "tlqcn.aot-test-config.routing-keys", fallback = "test.key") })
     public void topicExchangeTest() {
         refreshParams();
         long startTime = System.currentTimeMillis();

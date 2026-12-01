@@ -1,6 +1,9 @@
 package com.tongtech.cntest.service;
 
 import com.tongtech.cntest.config.TlqcnProperties;
+import com.tongtech.cntest.runner.annotation.CaseCategory;
+import com.tongtech.cntest.runner.annotation.Param;
+import com.tongtech.cntest.runner.annotation.TestCase;
 import com.tongtech.cntest.service.api.KotTestService;
 import com.tongtech.cntest.utils.TestLogHelper;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
@@ -89,6 +92,10 @@ public class KotTestServiceImpl implements KotTestService {
     }
 
     @Override
+    @TestCase(key = "kotSyncSendTest", name = "Kafka 原生同步发送", category = CaseCategory.KOT, poc = "POC 4.5",
+            desc = "KafkaProducer 同步发送 Record 并校验 RecordMetadata", switchKey = "enabled-sync-send-test", params = {
+        @Param(key = "topic", cfg = "tlqcn.kot-test-config.topic"),
+        @Param(key = "msgNum", cfg = "tlqcn.kot-test-config.msg-num") })
     public void syncSendTest() {
         refreshParams();
         long start = System.currentTimeMillis();
@@ -129,6 +136,10 @@ public class KotTestServiceImpl implements KotTestService {
     }
 
     @Override
+    @TestCase(key = "kotSimpleConsumerTest", name = "Kafka 原生拉取消费", category = CaseCategory.KOT, poc = "POC 4.6",
+            desc = "KafkaConsumer poll 循环消费消息并提交 offset", switchKey = "enabled-simple-consumer-test", params = {
+        @Param(key = "topic", cfg = "tlqcn.kot-test-config.topic"),
+        @Param(key = "msgNum", cfg = "tlqcn.kot-test-config.msg-num") })
     public void simpleConsumerTest() {
         refreshParams();
         long start = System.currentTimeMillis();

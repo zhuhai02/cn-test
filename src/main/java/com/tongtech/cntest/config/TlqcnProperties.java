@@ -39,6 +39,28 @@ public class TlqcnProperties {
      */
     private RunnerConfig runner = new RunnerConfig();
 
+    /**
+     * Web 控制台访问控制
+     */
+    private ConsoleConfig console = new ConsoleConfig();
+
+    @Data
+    public static class ConsoleConfig {
+        /**
+         * 控制台访问令牌。为空表示不鉴权（仅建议在内网可信环境使用）；配置后所有 /api/** 请求需携带头 X-Console-Token。
+         * 仅可写入：GET /api/config 不会回显令牌。
+         */
+        @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
+        private String token = "";
+
+        /**
+         * 是否已启用令牌鉴权（只读，供界面判断）
+         */
+        public boolean isAuthEnabled() {
+            return token != null && !token.isBlank();
+        }
+    }
+
     public int getWatchdogTimeoutSec() {
         return (runner != null && runner.getWatchdogTimeoutSec() > 0) ? runner.getWatchdogTimeoutSec() : 60;
     }
@@ -49,6 +71,16 @@ public class TlqcnProperties {
          * 单个用例执行看门狗超时时限（秒），默认 60 秒
          */
         private int watchdogTimeoutSec = 60;
+
+        /**
+         * 测试结果落盘目录（相对于工作目录），默认 results
+         */
+        private String resultDir = "results";
+
+        /**
+         * 历史记录最大保留条数，默认 200
+         */
+        private int maxHistorySize = 200;
     }
 
 

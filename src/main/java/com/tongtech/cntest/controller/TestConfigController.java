@@ -22,33 +22,27 @@ public class TestConfigController {
 
     private final TlqcnProperties tlqcnProperties;
     private final TestRunnerService testRunnerService;
-    private final FunctionTestService functionTestService;
     private final RotTestService rotTestService;
     private final KotTestService kotTestService;
     private final MotTestService motTestService;
     private final AotTestService aotTestService;
     private final JmsTestService jmsTestService;
-    private final PerfTestService perfTestService;
 
     @Autowired
     public TestConfigController(TlqcnProperties tlqcnProperties,
                                 TestRunnerService testRunnerService,
-                                FunctionTestService functionTestService,
                                 RotTestService rotTestService,
                                 KotTestService kotTestService,
                                 MotTestService motTestService,
                                 AotTestService aotTestService,
-                                JmsTestService jmsTestService,
-                                PerfTestService perfTestService) {
+                                JmsTestService jmsTestService) {
         this.tlqcnProperties = tlqcnProperties;
         this.testRunnerService = testRunnerService;
-        this.functionTestService = functionTestService;
         this.rotTestService = rotTestService;
         this.kotTestService = kotTestService;
         this.motTestService = motTestService;
         this.aotTestService = aotTestService;
         this.jmsTestService = jmsTestService;
-        this.perfTestService = perfTestService;
     }
 
     /**
@@ -205,13 +199,12 @@ public class TestConfigController {
         }
 
         // 统一刷新所有测试服务与用例元数据状态
-        functionTestService.refreshParams();
+        // 原生功能与压测用例在每次执行时通过 CaseParams 读取配置，无需在此刷新
         rotTestService.refreshParams();
         kotTestService.refreshParams();
         motTestService.refreshParams();
         aotTestService.refreshParams();
         jmsTestService.refreshParams();
-        perfTestService.refreshParams();
         testRunnerService.refreshAllCaseParams();
 
         // 将最新配置持久化回写至 application.yml 文件
@@ -232,106 +225,15 @@ public class TestConfigController {
             return ResponseEntity.badRequest().body(Collections.singletonMap("message", "caseKey 与 enabled 不能为空"));
         }
 
-        TlqcnProperties.FunctionTestConfig fc = tlqcnProperties.getFunctionTestConfig();
-        if (fc != null) {
-            switch (caseKey) {
-                case "syncSendTest": fc.setEnabledSyncSendTest(enabled); break;
-                case "asyncSendTest": fc.setEnabledAsyncSendTest(enabled); break;
-                case "onewaySendTest": fc.setEnabledOnewaySendTest(enabled); break;
-                case "subscribeTypeTest": fc.setEnabledSubscribeTypeTest(enabled); break;
-                case "messageFilterTest": fc.setEnabledMessageFilterTest(enabled); break;
-                case "messageSeekTest": fc.setEnabledMessageSeekTest(enabled); break;
-                case "broadcastConsumeTest": fc.setEnabledBroadcastConsumeTest(enabled); break;
-                case "messageTtlTest": fc.setEnabledMessageTtlTest(enabled); break;
-                case "deadLetterQueueTest": fc.setEnabledDeadLetterQueueTest(enabled); break;
-                case "consumerRetryTest": fc.setEnabledConsumerRetryTest(enabled); break;
-                case "delayMessageTest": fc.setEnabledDelayMessageTest(enabled); break;
-                case "multiDelayConcurrentTest": fc.setEnabledMultiDelayConcurrentTest(enabled); break;
-                case "scheduledMessageTest": fc.setEnabledScheduledMessageTest(enabled); break;
-                case "messageOrderTest": fc.setEnabledMessageOrderTest(enabled); break;
-                case "partitionOrderTest": fc.setEnabledPartitionOrderTest(enabled); break;
-                case "orderMessageRetryTest": fc.setEnabledOrderMessageRetryTest(enabled); break;
-                case "gmMessageTest": fc.setEnabledGmMessageTest(enabled); break;
-                case "gmTlsTest": fc.setEnabledGmTlsTest(enabled); break;
-                case "messagePriorityTest": fc.setEnabledMessagePriorityTest(enabled); break;
-                case "failoverTest": fc.setEnabledFailoverTest(enabled); break;
-                case "transactionTest": fc.setEnabledTransactionTest(enabled); break;
-                case "transactionRollbackTest": fc.setEnabledTransactionRollbackTest(enabled); break;
-                case "messageIdempotentTest": fc.setEnabledMessageIdempotentTest(enabled); break;
-                case "batchSendTest": fc.setEnabledBatchSendTest(enabled); break;
-                case "manualAckTest": fc.setEnabledManualAckTest(enabled); break;
-                case "autoDeleteSubTest": fc.setEnabledAutoDeleteSubTest(enabled); break;
-                case "maxMessageSizeRejectTest": fc.setEnabledMaxMessageSizeRejectTest(enabled); break;
-                case "backpressureTest": fc.setEnabledBackpressureTest(enabled); break;
-            }
+        // 开关路径由 @TestCase.switchKey 推导：统一写配置对象并按 yml 键持久化
+        if (testRunnerService.getCaseMeta(caseKey) == null) {
+            return ResponseEntity.badRequest().body(Collections.singletonMap("message", "未注册的用例: " + caseKey));
         }
-
-        TlqcnProperties.RotTestConfig rc = tlqcnProperties.getRotTestConfig();
-        if (rc != null) {
-            switch (caseKey) {
-                case "rotSyncSendTest": rc.setEnabledSyncSendTest(enabled); break;
-                case "rotAsyncSendTest": rc.setEnabledAsyncSendTest(enabled); break;
-                case "rotOnewaySendTest": rc.setEnabledOnewaySendTest(enabled); break;
-                case "rotConsumerPullTest": rc.setEnabledConsumerPullTest(enabled); break;
-                case "rotConsumerPushTest": rc.setEnabledConsumerPushTest(enabled); break;
-            }
-        }
-
-        TlqcnProperties.AotTestConfig ac = tlqcnProperties.getAotTestConfig();
-        if (ac != null) {
-            switch (caseKey) {
-                case "aotDefaultExchangeTest": 
-                    ac.setEnabledDefaultExchangeTest(enabled);
-                    ac.setEnabledDefaulExchangeTest(enabled);
-                    break;
-                case "aotDirectExchangeTest": ac.setEnabledDirectExchangeTest(enabled); break;
-                case "aotFanoutExchangeTest": ac.setEnabledFanoutExchangeTest(enabled); break;
-                case "aotTopicExchangeTest": ac.setEnabledTopicExchangeTest(enabled); break;
-            }
-        }
-
-        TlqcnProperties.KotTestConfig kc = tlqcnProperties.getKotTestConfig();
-        if (kc != null) {
-            switch (caseKey) {
-                case "kotSyncSendTest": kc.setEnabledSyncSendTest(enabled); break;
-                case "kotSimpleConsumerTest": kc.setEnabledSimpleConsumerTest(enabled); break;
-            }
-        }
-
-        TlqcnProperties.MotTestConfig mc = tlqcnProperties.getMotTestConfig();
-        if (mc != null) {
-            if ("motSimpleTest".equals(caseKey)) {
-                mc.setEnabledSimpleTest(enabled);
-            }
-        }
-
-        TlqcnProperties.JmsTestConfig jc = tlqcnProperties.getJmsTestConfig();
-        if (jc != null) {
-            switch (caseKey) {
-                case "jms1P2PTest": jc.setEnabledJms1P2PTest(enabled); break;
-                case "jms1PubSubTest": jc.setEnabledJms1PubSubTest(enabled); break;
-                case "jms2P2PTest": jc.setEnabledJms2P2PTest(enabled); break;
-                case "jms2PubSubTest": jc.setEnabledJms2PubSubTest(enabled); break;
-            }
-        }
-
-        TlqcnProperties.PerfParamConfig pc = tlqcnProperties.getPerfParamConfigs();
-        if (pc != null) {
-            switch (caseKey) {
-                case "perfSyncTest": pc.setEnablePerfSyncTest(enabled); break;
-                case "perfAsyncTest": pc.setEnablePerfAsyncTest(enabled); break;
-                case "perfS2cTest": pc.setEnablePerfS2cTest(enabled); break;
-                case "perfTxTest": pc.setEnablePerfTxTest(enabled); break;
-            }
-        }
-
+        String yamlPath = testRunnerService.setCaseSwitch(caseKey, enabled);
         testRunnerService.refreshCaseEnabledStatus();
-
-        String yamlSwitchKey = resolveCaseSwitchYamlKey(caseKey);
-        if (yamlSwitchKey != null) {
-            persistCaseSwitchToYamlFiles(yamlSwitchKey, enabled);
+        if (yamlPath != null) {
+            persistCaseSwitchToYamlFiles(yamlPath, enabled);
         }
-
         return ResponseEntity.ok(Collections.singletonMap("message", "用例开关已更新并持久化"));
     }
 
@@ -442,65 +344,4 @@ public class TestConfigController {
             }
         }
     }
-
-    private String resolveCaseSwitchYamlKey(String caseKey) {
-        return switch (caseKey) {
-            case "syncSendTest" -> "tlqcn.function-test-config.enabled-sync-send-test";
-            case "asyncSendTest" -> "tlqcn.function-test-config.enabled-async-send-test";
-            case "onewaySendTest" -> "tlqcn.function-test-config.enabled-oneway-send-test";
-            case "subscribeTypeTest" -> "tlqcn.function-test-config.enabled-subscribe-type-test";
-            case "messageFilterTest" -> "tlqcn.function-test-config.enabled-message-filter-test";
-            case "messageSeekTest" -> "tlqcn.function-test-config.enabled-message-seek-test";
-            case "broadcastConsumeTest" -> "tlqcn.function-test-config.enabled-broadcast-consume-test";
-            case "messageTtlTest" -> "tlqcn.function-test-config.enabled-message-ttl-test";
-            case "deadLetterQueueTest" -> "tlqcn.function-test-config.enabled-dead-letter-queue-test";
-            case "consumerRetryTest" -> "tlqcn.function-test-config.enabled-consumer-retry-test";
-            case "delayMessageTest" -> "tlqcn.function-test-config.enabled-delay-message-test";
-            case "multiDelayConcurrentTest" -> "tlqcn.function-test-config.enabled-multi-delay-concurrent-test";
-            case "scheduledMessageTest" -> "tlqcn.function-test-config.enabled-scheduled-message-test";
-            case "messageOrderTest" -> "tlqcn.function-test-config.enabled-message-order-test";
-            case "partitionOrderTest" -> "tlqcn.function-test-config.enabled-partition-order-test";
-            case "orderMessageRetryTest" -> "tlqcn.function-test-config.enabled-order-message-retry-test";
-            case "gmMessageTest" -> "tlqcn.function-test-config.enabled-gm-message-test";
-            case "gmTlsTest" -> "tlqcn.function-test-config.enabled-gm-tls-test";
-            case "messagePriorityTest" -> "tlqcn.function-test-config.enabled-message-priority-test";
-            case "failoverTest" -> "tlqcn.function-test-config.enabled-failover-test";
-            case "transactionTest" -> "tlqcn.function-test-config.enabled-transaction-test";
-            case "transactionRollbackTest" -> "tlqcn.function-test-config.enabled-transaction-rollback-test";
-            case "messageIdempotentTest" -> "tlqcn.function-test-config.enabled-message-idempotent-test";
-            case "batchSendTest" -> "tlqcn.function-test-config.enabled-batch-send-test";
-            case "manualAckTest" -> "tlqcn.function-test-config.enabled-manual-ack-test";
-            case "autoDeleteSubTest" -> "tlqcn.function-test-config.enabled-auto-delete-sub-test";
-            case "maxMessageSizeRejectTest" -> "tlqcn.function-test-config.enabled-max-message-size-reject-test";
-            case "backpressureTest" -> "tlqcn.function-test-config.enabled-backpressure-test";
-
-            case "rotSyncSendTest" -> "tlqcn.rot-test-config.enabled-sync-send-test";
-            case "rotAsyncSendTest" -> "tlqcn.rot-test-config.enabled-async-send-test";
-            case "rotOnewaySendTest" -> "tlqcn.rot-test-config.enabled-oneway-send-test";
-            case "rotConsumerPullTest" -> "tlqcn.rot-test-config.enabled-consumer-pull-test";
-            case "rotConsumerPushTest" -> "tlqcn.rot-test-config.enabled-consumer-push-test";
-
-            case "aotDefaultExchangeTest" -> "tlqcn.aot-test-config.enabled-default-exchange-test";
-            case "aotDirectExchangeTest" -> "tlqcn.aot-test-config.enabled-direct-exchange-test";
-            case "aotFanoutExchangeTest" -> "tlqcn.aot-test-config.enabled-fanout-exchange-test";
-            case "aotTopicExchangeTest" -> "tlqcn.aot-test-config.enabled-topic-exchange-test";
-
-            case "kotSyncSendTest" -> "tlqcn.kot-test-config.enabled-sync-send-test";
-            case "kotSimpleConsumerTest" -> "tlqcn.kot-test-config.enabled-simple-consumer-test";
-
-            case "motSimpleTest" -> "tlqcn.mot-test-config.enabled-simple-test";
-
-            case "jms1P2PTest" -> "tlqcn.jms-test-config.enabled-jms1-p2p-test";
-            case "jms1PubSubTest" -> "tlqcn.jms-test-config.enabled-jms1-pub-sub-test";
-            case "jms2P2PTest" -> "tlqcn.jms-test-config.enabled-jms2-p2p-test";
-            case "jms2PubSubTest" -> "tlqcn.jms-test-config.enabled-jms2-pub-sub-test";
-
-            case "perfSyncTest" -> "tlqcn.perf-param-configs.enable-perf-sync-test";
-            case "perfAsyncTest" -> "tlqcn.perf-param-configs.enable-perf-async-test";
-            case "perfS2cTest" -> "tlqcn.perf-param-configs.enable-perf-s2c-test";
-            case "perfTxTest" -> "tlqcn.perf-param-configs.enable-perf-tx-test";
-            default -> null;
-        };
-    }
 }
-

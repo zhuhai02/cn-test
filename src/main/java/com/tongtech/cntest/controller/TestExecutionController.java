@@ -3,13 +3,17 @@ package com.tongtech.cntest.controller;
 import com.tongtech.cntest.model.TestCaseMeta;
 import com.tongtech.cntest.model.TestCaseRunRequest;
 import com.tongtech.cntest.model.TestResult;
+import com.tongtech.cntest.model.TestRun;
 import com.tongtech.cntest.registry.TestResultRegistry;
+import com.tongtech.cntest.report.TestReportService;
 import com.tongtech.cntest.runner.TestRunnerService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 /**
@@ -22,12 +26,15 @@ public class TestExecutionController {
 
     private final TestRunnerService testRunnerService;
     private final TestResultRegistry testResultRegistry;
+    private final TestReportService reportService;
 
     @Autowired
     public TestExecutionController(TestRunnerService testRunnerService,
-                                   TestResultRegistry testResultRegistry) {
+                                   TestResultRegistry testResultRegistry,
+                                   TestReportService reportService) {
         this.testRunnerService = testRunnerService;
         this.testResultRegistry = testResultRegistry;
+        this.reportService = reportService;
     }
 
     /**
@@ -54,7 +61,44 @@ public class TestExecutionController {
         Map<String, Object> status = new HashMap<>();
         status.put("isBusy", testRunnerService.isBusy());
         status.put("currentRunningCaseKey", testRunnerService.getCurrentRunningCaseKey());
+        status.put("currentRun", testResultRegistry.getCurrentRun());
         return ResponseEntity.ok(status);
+    }
+
+    /**
+     * 获取历史运行批次（新在前）
+     */
+    @GetMapping("/runs")
+    public ResponseEntity<List<TestRun>> getRuns() {
+        return ResponseEntity.ok(testResultRegistry.getRuns());
+    }
+
+    /**
+     * 获取历史执行记录（新在前）
+     */
+    @GetMapping("/history")
+    public ResponseEntity<List<TestResult>> getHistory(
+            @RequestParam(value = "limit", defaultValue = "200") int limit) {
+        List<TestResult> history = testResultRegistry.getHistory();
+        return ResponseEntity.ok(history.subList(0, Math.min(Math.max(limit, 0), history.size())));
+    }
+
+    /**
+     * 导出测试报告（format=md|html；runId 为空取最近一次运行）
+     */
+    @GetMapping("/report")
+    public ResponseEntity<byte[]> exportReport(
+            @RequestParam(value = "runId", required = false) String runId,
+            @RequestParam(value = "format", defaultValue = "md") String format) {
+        TestReportService.RunView view = reportService.buildView(runId);
+        String id = view.run.getRunId();
+        boolean html = "html".equalsIgnoreCase(format);
+        String content = html ? reportService.toHtml(view) : reportService.toMarkdown(view);
+        String fileName = "tlqcn-report-" + id + (html ? ".html" : ".md");
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + fileName + "\"")
+                .header(HttpHeaders.CONTENT_TYPE, (html ? "text/html" : "text/markdown") + "; charset=utf-8")
+                .body(content.getBytes(StandardCharsets.UTF_8));
     }
 
     /**
@@ -65,6 +109,9 @@ public class TestExecutionController {
             @PathVariable("caseKey") String caseKey,
             @RequestBody(required = false) TestCaseRunRequest request) {
 
+        if (testRunnerService.getCaseMeta(caseKey) == null) {
+            return ResponseEntity.badRequest().body(Collections.singletonMap("message", "未找到用例: " + caseKey));
+        }
         if (testRunnerService.isBusy()) {
             return ResponseEntity.badRequest().body(Collections.singletonMap("message", "当前已有测试任务在执行中，请等待完成"));
         }
@@ -123,6 +170,25 @@ public class TestExecutionController {
 
         testRunnerService.runAllEnabledCases();
         return ResponseEntity.ok(Collections.singletonMap("message", "已启动所有开启的用例"));
+    }
+
+    /**
+     * 一键重跑当前所有失败用例
+     */
+    @PostMapping("/run-failed")
+    public ResponseEntity<Map<String, Object>> runFailedCases() {
+        if (testRunnerService.isBusy()) {
+            return ResponseEntity.badRequest().body(Collections.singletonMap("message", "当前已有测试任务在执行中，请等待完成"));
+        }
+        List<String> failedKeys = testRunnerService.getFailedCaseKeys();
+        if (failedKeys.isEmpty()) {
+            return ResponseEntity.ok(Collections.singletonMap("message", "当前暂无失败用例，无需重跑"));
+        }
+        testRunnerService.runBatchCases(failedKeys);
+        Map<String, Object> resp = new HashMap<>();
+        resp.put("message", "已启动重跑 " + failedKeys.size() + " 个失败用例");
+        resp.put("caseKeys", failedKeys);
+        return ResponseEntity.ok(resp);
     }
 
     /**

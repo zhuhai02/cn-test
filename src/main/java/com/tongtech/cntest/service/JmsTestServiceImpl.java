@@ -2,6 +2,9 @@ package com.tongtech.cntest.service;
 
 import com.tongtech.cnjms.TlqcnConnectionFactory;
 import com.tongtech.cntest.config.TlqcnProperties;
+import com.tongtech.cntest.runner.annotation.CaseCategory;
+import com.tongtech.cntest.runner.annotation.Param;
+import com.tongtech.cntest.runner.annotation.TestCase;
 import com.tongtech.cntest.service.api.JmsTestService;
 import com.tongtech.cntest.utils.TestLogHelper;
 import jakarta.jms.*;
@@ -113,6 +116,10 @@ public class JmsTestServiceImpl implements JmsTestService {
     }
 
     @Override
+    @TestCase(key = "jms2P2PTest", name = "JMS 2.0 点对点 (P2P Queue)", category = CaseCategory.JMS, poc = "POC 4.10",
+            desc = "JMSContext 简化 API 点对点队列收发", switchKey = "enabled-jms2-p2p-test", params = {
+        @Param(key = "topic", cfg = "tlqcn.jms-test-config.topic"),
+        @Param(key = "msgNum", cfg = "tlqcn.jms-test-config.msg-num") })
     public void jms2P2PTest() {
         refreshParams();
         long start = System.currentTimeMillis();
@@ -181,6 +188,10 @@ public class JmsTestServiceImpl implements JmsTestService {
     }
 
     @Override
+    @TestCase(key = "jms1P2PTest", name = "JMS 1.1 点对点 (P2P Queue)", category = CaseCategory.JMS, poc = "POC 4.8",
+            desc = "QueueConnection / QueueSession 点对点队列收发", switchKey = "enabled-jms1-p2p-test", params = {
+        @Param(key = "topic", cfg = "tlqcn.jms-test-config.topic"),
+        @Param(key = "msgNum", cfg = "tlqcn.jms-test-config.msg-num") })
     public void jms1P2PTest() {
         refreshParams();
         long start = System.currentTimeMillis();
@@ -263,6 +274,10 @@ public class JmsTestServiceImpl implements JmsTestService {
     }
 
     @Override
+    @TestCase(key = "jms1PubSubTest", name = "JMS 1.1 发布订阅 (Pub/Sub)", category = CaseCategory.JMS, poc = "POC 4.9",
+            desc = "TopicConnection / TopicSession 发布订阅主题收发", switchKey = "enabled-jms1-pub-sub-test", params = {
+        @Param(key = "topic", cfg = "tlqcn.jms-test-config.topic"),
+        @Param(key = "msgNum", cfg = "tlqcn.jms-test-config.msg-num") })
     public void jms1PubSubTest() {
         refreshParams();
         long start = System.currentTimeMillis();
@@ -373,6 +388,10 @@ public class JmsTestServiceImpl implements JmsTestService {
     }
 
     @Override
+    @TestCase(key = "jms2PubSubTest", name = "JMS 2.0 发布订阅 (Pub/Sub)", category = CaseCategory.JMS, poc = "POC 4.11",
+            desc = "JMSContext 简化 API 发布订阅主题收发", switchKey = "enabled-jms2-pub-sub-test", params = {
+        @Param(key = "topic", cfg = "tlqcn.jms-test-config.topic"),
+        @Param(key = "msgNum", cfg = "tlqcn.jms-test-config.msg-num") })
     public void jms2PubSubTest() {
         refreshParams();
         long start = System.currentTimeMillis();

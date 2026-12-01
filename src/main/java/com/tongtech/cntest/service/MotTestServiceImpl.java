@@ -1,6 +1,9 @@
 package com.tongtech.cntest.service;
 
 import com.tongtech.cntest.config.TlqcnProperties;
+import com.tongtech.cntest.runner.annotation.CaseCategory;
+import com.tongtech.cntest.runner.annotation.Param;
+import com.tongtech.cntest.runner.annotation.TestCase;
 import com.tongtech.cntest.service.api.MotTestService;
 import com.tongtech.cntest.utils.TestLogHelper;
 import org.eclipse.paho.client.mqttv3.*;
@@ -124,6 +127,11 @@ public class MotTestServiceImpl implements MotTestService {
     }
 
     @Override
+    @TestCase(key = "motSimpleTest", name = "MQTT 原生发布订阅", category = CaseCategory.MOT, poc = "POC 4.7",
+            desc = "Eclipse Paho MqttClient 发布与订阅消息", switchKey = "enabled-simple-test", params = {
+        @Param(key = "topic", cfg = "tlqcn.mot-test-config.topic"),
+        @Param(key = "msgNum", cfg = "tlqcn.mot-test-config.msg-num"),
+        @Param(key = "qos", cfg = "tlqcn.mot-test-config.qos") })
     public void simpleTest() {
         refreshParams();
         long start = System.currentTimeMillis();

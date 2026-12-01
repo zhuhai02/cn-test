@@ -1,6 +1,9 @@
 package com.tongtech.cntest.service;
 
 import com.tongtech.cntest.config.TlqcnProperties;
+import com.tongtech.cntest.runner.annotation.CaseCategory;
+import com.tongtech.cntest.runner.annotation.Param;
+import com.tongtech.cntest.runner.annotation.TestCase;
 import com.tongtech.cntest.service.api.RotTestService;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.rocketmq.client.consumer.DefaultMQPullConsumer;
@@ -161,6 +164,11 @@ public class RotTestServiceImpl implements RotTestService {
     }
 
     @Override
+    @TestCase(key = "rotSyncSendTest", name = "RocketMQ 同步发送", category = CaseCategory.ROT, poc = "POC 3.2",
+            desc = "原生 DefaultMQProducer 同步发送", switchKey = "enabled-sync-send-test", params = {
+        @Param(key = "topic", cfg = "tlqcn.rot-test-config.topic"),
+        @Param(key = "msgNum", cfg = "tlqcn.rot-test-config.msg-num"),
+        @Param(key = "tag", cfg = "tlqcn.rot-test-config.tag", fallback = "*") })
     public void syncSendTest() {
         refreshParams();
         long start = System.currentTimeMillis();
@@ -205,6 +213,11 @@ public class RotTestServiceImpl implements RotTestService {
     }
 
     @Override
+    @TestCase(key = "rotAsyncSendTest", name = "RocketMQ 异步发送", category = CaseCategory.ROT, poc = "POC 3.3",
+            desc = "原生 DefaultMQProducer send+SendCallback 异步回调", switchKey = "enabled-async-send-test", params = {
+        @Param(key = "topic", cfg = "tlqcn.rot-test-config.topic"),
+        @Param(key = "msgNum", cfg = "tlqcn.rot-test-config.msg-num"),
+        @Param(key = "tag", cfg = "tlqcn.rot-test-config.tag", fallback = "*") })
     public void asyncSendTest() {
         refreshParams();
         long start = System.currentTimeMillis();
@@ -266,6 +279,11 @@ public class RotTestServiceImpl implements RotTestService {
     }
 
     @Override
+    @TestCase(key = "rotOnewaySendTest", name = "RocketMQ 单向发送", category = CaseCategory.ROT, poc = "POC 3.4",
+            desc = "原生 DefaultMQProducer sendOneway 单向快速发送", switchKey = "enabled-oneway-send-test", params = {
+        @Param(key = "topic", cfg = "tlqcn.rot-test-config.topic"),
+        @Param(key = "msgNum", cfg = "tlqcn.rot-test-config.msg-num"),
+        @Param(key = "tag", cfg = "tlqcn.rot-test-config.tag", fallback = "*") })
     public void onewaySendTest() {
         refreshParams();
         long start = System.currentTimeMillis();
@@ -307,6 +325,12 @@ public class RotTestServiceImpl implements RotTestService {
     }
 
     @Override
+    @TestCase(key = "rotConsumerPullTest", name = "RocketMQ 拉取消费", category = CaseCategory.ROT, poc = "POC 3.14",
+            desc = "原生 DefaultLitePullConsumer 批量拉取消费", switchKey = "enabled-consumer-pull-test", params = {
+        @Param(key = "topic", cfg = "tlqcn.rot-test-config.topic"),
+        @Param(key = "msgNum", cfg = "tlqcn.rot-test-config.msg-num"),
+        @Param(key = "tag", cfg = "tlqcn.rot-test-config.tag", fallback = "*"),
+        @Param(key = "consumerGroup", cfg = "tlqcn.rot-test-config.consumer-group") })
     public void consumerPullTest() {
         refreshParams();
         long start = System.currentTimeMillis();
@@ -414,6 +438,12 @@ public class RotTestServiceImpl implements RotTestService {
     }
 
     @Override
+    @TestCase(key = "rotConsumerPushTest", name = "RocketMQ 推送消费", category = CaseCategory.ROT, poc = "POC 3.15",
+            desc = "原生 DefaultMQPushConsumer 监听器推送消费", switchKey = "enabled-consumer-push-test", params = {
+        @Param(key = "topic", cfg = "tlqcn.rot-test-config.topic"),
+        @Param(key = "msgNum", cfg = "tlqcn.rot-test-config.msg-num"),
+        @Param(key = "tag", cfg = "tlqcn.rot-test-config.tag", fallback = "*"),
+        @Param(key = "consumerGroup", cfg = "tlqcn.rot-test-config.consumer-group") })
     public void consumerPushTest() {
         refreshParams();
         long start = System.currentTimeMillis();

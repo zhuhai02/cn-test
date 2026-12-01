@@ -375,6 +375,95 @@
       color: var(--color-warning);
     }
 
+    .stat-card.clickable {
+      cursor: pointer;
+      transition: all 0.2s ease;
+      user-select: none;
+    }
+    .stat-card.clickable:hover {
+      transform: translateY(-2px);
+      box-shadow: var(--shadow-md);
+      border-color: var(--color-primary);
+    }
+    .stat-card.active-filter {
+      border-color: var(--color-primary);
+      background-color: #f8fafc;
+      box-shadow: 0 0 0 2px rgba(74, 117, 187, 0.25);
+    }
+
+    /* 实时调度执行动态横幅 */
+    .live-exec-banner {
+      background: linear-gradient(135deg, #f0f7ff 0%, #ffffff 100%);
+      border: 1px solid #bfdbfe;
+      border-left: 4px solid var(--color-primary);
+      border-radius: 6px;
+      padding: 10px 16px;
+      margin-bottom: 0;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+      animation: fadeIn 0.3s ease;
+    }
+    .live-progress-bar {
+      height: 4px;
+      background: #e2e8f0;
+      border-radius: 2px;
+      overflow: hidden;
+      margin-top: 6px;
+    }
+    .live-progress-fill {
+      height: 100%;
+      background: var(--color-primary);
+      background-image: linear-gradient(45deg, rgba(255,255,255,.25) 25%, transparent 25%, transparent 50%, rgba(255,255,255,.25) 50%, rgba(255,255,255,.25) 75%, transparent 75%, transparent);
+      background-size: 1rem 1rem;
+      animation: live-stripes 1s linear infinite;
+      transition: width 0.3s ease;
+    }
+    @keyframes live-stripes {
+      0% { background-position: 1rem 0; }
+      100% { background-position: 0 0; }
+    }
+
+    /* 状态筛选切换组 */
+    .status-filter-group {
+      display: inline-flex;
+      align-items: center;
+      background: #f1f5f9;
+      padding: 3px;
+      border-radius: 6px;
+      gap: 3px;
+    }
+    .status-filter-btn {
+      border: none;
+      background: transparent;
+      padding: 5px 11px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: #64748b;
+      border-radius: 4px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .status-filter-btn:hover {
+      color: var(--color-primary);
+      background: rgba(255, 255, 255, 0.6);
+    }
+    .status-filter-btn.active {
+      background: #FFFFFF;
+      color: var(--color-primary);
+      box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+    }
+    .status-filter-btn.status-fail-btn.active {
+      color: var(--color-danger);
+    }
+    .status-filter-btn.status-pass-btn.active {
+      color: var(--color-success);
+    }
+    .status-filter-btn.status-idle-btn.active {
+      color: #64748b;
+    }
+
     /* 协议当前连接参数横幅 */
     .protocol-endpoint-bar {
       background: var(--color-bg-white);
@@ -597,6 +686,16 @@
       background: var(--color-danger-bg);
       color: var(--color-danger);
       border: 1px solid rgba(227, 77, 89, 0.25);
+    }
+
+    .status-skipped {
+      background: rgba(154, 103, 0, 0.10);
+      color: #9a6700;
+      border: 1px solid rgba(154, 103, 0, 0.25);
+    }
+
+    .case-card.skipped-card {
+      border-color: rgba(154, 103, 0, 0.35);
     }
 
     @keyframes pulse {
@@ -1199,39 +1298,62 @@
 
       <!-- 统计指标卡 -->
       <section class="stats-bar">
-        <div class="stat-card">
-          <span class="stat-title">已注册用例总数</span>
+        <div class="stat-card clickable active-filter" id="cardStatTotal" title="点击筛选: 显示当前分类下全部用例">
+          <span class="stat-title">已注册用例总数 (点击重置)</span>
           <div class="stat-value stat-total" id="statTotal">--</div>
         </div>
-        <div class="stat-card">
-          <span class="stat-title">执行成功用例</span>
+        <div class="stat-card clickable" id="cardStatSuccess" title="点击筛选: 只看通过用例">
+          <span class="stat-title">执行成功用例 (点击筛选)</span>
           <div class="stat-value stat-success" id="statSuccess">0</div>
         </div>
-        <div class="stat-card">
-          <span class="stat-title">执行失败用例</span>
+        <div class="stat-card clickable" id="cardStatFailed" title="点击筛选: 只看失败用例">
+          <span class="stat-title">执行失败用例 (点击筛选)</span>
           <div class="stat-value stat-failed" id="statFailed">0</div>
         </div>
-        <div class="stat-card">
+        <div class="stat-card clickable" id="cardStatRunning" title="点击筛选: 只看运行中用例">
           <span class="stat-title">正在执行状态</span>
           <div class="stat-value stat-running" id="statRunning">空闲</div>
         </div>
       </section>
+
+      <!-- 实时执行进度动态横幅 -->
+      <div class="live-exec-banner" id="liveExecBanner" style="display:none;">
+        <div style="flex:1;">
+          <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:4px;">
+            <span style="font-weight:700; color:var(--color-primary); font-size:0.875rem;">
+              <span>⏳ </span><span id="liveExecTitle">测试调度执行中...</span>
+            </span>
+            <span style="font-size:0.8125rem; color:#64748b;" id="liveExecStats"></span>
+          </div>
+          <div class="live-progress-bar">
+            <div class="live-progress-fill" id="liveProgressFill" style="width: 0%;"></div>
+          </div>
+        </div>
+      </div>
 
       <!-- 协议连接参数动态信息条 -->
       <div class="protocol-endpoint-bar" id="endpointBar"></div>
 
       <!-- 工具过滤栏 -->
       <div class="toolbar" id="toolbarArea">
-        <div class="search-box">
-          <input type="text" id="searchInput" placeholder="搜索测试用例名称、POC章节或Key...">
-        </div>
         <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+          <div class="search-box">
+            <input type="text" id="searchInput" placeholder="搜索用例名称、POC章节或Key (如: POC-3.1)...">
+          </div>
+          <div class="status-filter-group" id="statusFilterGroup">
+            <button class="status-filter-btn active" data-status="ALL" title="显示全部">全部</button>
+            <button class="status-filter-btn status-pass-btn" data-status="SUCCESS" title="只看通过">已通过</button>
+            <button class="status-filter-btn status-fail-btn" data-status="FAILED" title="只看失败">失败 (<span id="failedFilterBadge">0</span>)</button>
+            <button class="status-filter-btn status-idle-btn" data-status="IDLE" title="只看未执行">未执行</button>
+          </div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
           <label class="switch-label" style="font-weight: 600; color: var(--color-text-main); user-select: none;">
             <input type="checkbox" id="masterCheck">
             <span>全选当前页 (<span id="currentCount">0</span>项)</span>
           </label>
           <span
-            style="font-size:0.8125rem; color:var(--color-brand-dark); background:var(--color-primary-light); padding:4px 10px; border-radius:4px; border:1px solid rgba(74, 117, 187, 0.25);">
+            style="font-size:0.8125rem; color:var(--color-brand-dark); background:var(--color-primary-light); padding:4px 8px; border-radius:4px; border:1px solid rgba(74, 117, 187, 0.25);">
             已选 <span id="selectedCount" style="color:var(--color-primary); font-weight:700;">0</span> 项
           </span>
           <button class="btn-secondary" id="btnSelectAll">全选本页</button>
@@ -1239,7 +1361,19 @@
           <button class="btn-primary" id="btnRunSelected" disabled>
             <span>⚡ 批量执行选中项</span>
           </button>
-          <button class="btn-secondary" id="btnClearResults">清空结果看板</button>
+          <button class="btn-danger" id="btnRerunFailed" style="display:none;" title="一键重跑所有执行失败的用例">
+            <span>⚠️ 重跑失败用例 (<span id="failedBtnBadge">0</span>)</span>
+          </button>
+          <button class="btn-secondary" id="btnCopySummary" title="复制格式化测试执行简报至剪贴板">
+            <span>📋 复制简报</span>
+          </button>
+          <button class="btn-secondary" id="btnExportMd" title="导出最近一次运行的 Markdown 测试报告（含环境信息与失败详情）">
+            <span>📄 导出报告 (MD)</span>
+          </button>
+          <button class="btn-secondary" id="btnExportHtml" title="导出最近一次运行的 HTML 测试报告">
+            <span>🌐 导出报告 (HTML)</span>
+          </button>
+          <button class="btn-secondary" id="btnClearResults">清空看板</button>
         </div>
       </div>
 
@@ -1343,12 +1477,38 @@
   </div>
 
   <script>
+    // ===== 控制台鉴权：所有 /api 请求自动携带 X-Console-Token（来自 tlqcn.console.token），401 时提示输入 =====
+    function authHeaders() {
+      const t = localStorage.getItem('consoleToken');
+      return t ? { 'X-Console-Token': t } : {};
+    }
+
+    (function installAuthFetch() {
+      const originalFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const opts = Object.assign({}, init || {});
+        opts.headers = Object.assign({}, (init && init.headers) || {}, authHeaders());
+        const res = await originalFetch(input, opts);
+        if (res.status === 401) {
+          const token = prompt('当前控制台已启用访问令牌（tlqcn.console.token），请输入令牌：');
+          if (token && token.trim()) {
+            localStorage.setItem('consoleToken', token.trim());
+            opts.headers = Object.assign({}, opts.headers, authHeaders());
+            return originalFetch(input, opts);
+          }
+          localStorage.removeItem('consoleToken');
+        }
+        return res;
+      };
+    })();
+
     // 状态管理
     const state = {
       cases: [],
       results: {},
       config: null,
       currentTab: 'FUNCTION',
+      statusFilter: 'ALL',
       activeLogType: 'function',
       searchKeyword: '',
       isBusy: false,
@@ -1443,11 +1603,32 @@
 
     // 初始化加载
     async function init() {
+      await ensureConsoleToken();
       await loadConfig();
       await loadCases();
       await loadResults();
       render();
       startPolling();
+    }
+
+    // 启动时探测控制台是否需要令牌；需要且本地没有则先提示输入，避免首次请求即 401
+    async function ensureConsoleToken() {
+      try {
+        const res = await fetch('/api/console/ping');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.authRequired && !localStorage.getItem('consoleToken')) {
+          const token = prompt('当前控制台已启用访问令牌（tlqcn.console.token），请输入令牌：');
+          if (token && token.trim()) {
+            localStorage.setItem('consoleToken', token.trim());
+          }
+        }
+        if (!data.authRequired) {
+          localStorage.removeItem('consoleToken');
+        }
+      } catch (err) {
+        // 探活失败不阻塞初始化
+      }
     }
 
     // 显示 Toast
@@ -1551,12 +1732,51 @@
     function updateStatsSummary() {
       let successCount = 0;
       let failedCount = 0;
+      let runningCount = 0;
+      const totalCases = state.cases.length;
+
       Object.values(state.results).forEach(r => {
         if (r.status === 'SUCCESS') successCount++;
-        if (r.status === 'FAILED') failedCount++;
+        else if (r.status === 'FAILED') failedCount++;
+        else if (r.status === 'RUNNING') runningCount++;
       });
+
       el.statSuccess.textContent = successCount;
       el.statFailed.textContent = failedCount;
+
+      const failedBadge = document.getElementById('failedFilterBadge');
+      if (failedBadge) failedBadge.textContent = failedCount;
+
+      const btnRerun = document.getElementById('btnRerunFailed');
+      const failedBtnBadge = document.getElementById('failedBtnBadge');
+      if (btnRerun) {
+        if (failedCount > 0 && !state.isBusy) {
+          btnRerun.style.display = 'inline-flex';
+          if (failedBtnBadge) failedBtnBadge.textContent = failedCount;
+        } else {
+          btnRerun.style.display = 'none';
+        }
+      }
+
+      // 实时执行横幅刷新
+      const banner = document.getElementById('liveExecBanner');
+      if (banner) {
+        if (state.isBusy) {
+          banner.style.display = 'flex';
+          const runningCase = state.cases.find(c => c.caseKey === state.currentRunningKey);
+          const title = runningCase ? `[${runningCase.pocSection || runningCase.category}] ${runningCase.name}` : (state.currentRunningKey || '准备执行中...');
+          const titleEl = document.getElementById('liveExecTitle');
+          if (titleEl) titleEl.textContent = `正在执行: ${title}`;
+          const done = successCount + failedCount;
+          const statsEl = document.getElementById('liveExecStats');
+          if (statsEl) statsEl.textContent = `已完成: ${done}/${totalCases} 项 (通过 ${successCount}, 失败 ${failedCount})`;
+          const percent = totalCases > 0 ? Math.min(100, Math.round((done / totalCases) * 100)) : 0;
+          const fillEl = document.getElementById('liveProgressFill');
+          if (fillEl) fillEl.style.width = Math.max(8, percent) + '%';
+        } else {
+          banner.style.display = 'none';
+        }
+      }
     }
 
     // 渲染各协议 Tab 当前连接参数与地址横幅
@@ -1693,21 +1913,33 @@
 
     // 渲染测试用例网格
     function renderCaseGrid() {
-      const keyword = state.searchKeyword.toLowerCase();
+      const keyword = (state.searchKeyword || '').toLowerCase().trim();
       const filtered = state.cases.filter(c => {
         const matchTab = c.category === state.currentTab;
         const matchSearch = !keyword ||
           c.name.toLowerCase().includes(keyword) ||
           c.caseKey.toLowerCase().includes(keyword) ||
           (c.pocSection && c.pocSection.toLowerCase().includes(keyword));
-        return matchTab && matchSearch;
+
+        const result = state.results[c.caseKey] || {};
+        const isRunning = state.isBusy && state.currentRunningKey === c.caseKey;
+        const status = isRunning ? 'RUNNING' : (result.status || 'IDLE');
+
+        let matchStatus = true;
+        if (state.statusFilter === 'SUCCESS') matchStatus = (status === 'SUCCESS');
+        else if (state.statusFilter === 'FAILED') matchStatus = (status === 'FAILED');
+        else if (state.statusFilter === 'RUNNING') matchStatus = (status === 'RUNNING');
+        else if (state.statusFilter === 'IDLE') matchStatus = (status === 'IDLE');
+
+        return matchTab && matchSearch && matchStatus;
       });
 
       if (filtered.length === 0) {
         el.caseGrid.innerHTML = `
           <div style="grid-column: 1/-1; text-align:center; padding: 60px 20px; color: #64748b;">
             <p style="font-size: 1.1rem; margin-bottom: 8px;">未找到匹配的测试用例</p>
-            <p style="font-size: 0.85rem;">当前分类: ${state.currentTab}，请检查过滤条件或搜索关键词</p>
+            <p style="font-size: 0.85rem;">当前分类: ${state.currentTab} | 状态筛选: ${state.statusFilter} | 关键词: "${escapeHtml(keyword || '无')}"</p>
+            <button class="btn-secondary" onclick="resetFilters()" style="margin-top:12px; padding:6px 14px; font-size:0.8125rem;">重置筛选条件</button>
           </div>
         `;
         updateSelectionUI();
@@ -1736,6 +1968,10 @@
           statusBadgeClass = 'status-failed';
           statusText = '失败 (FAILED)';
           cardBorderClass = 'failed-card';
+        } else if (status === 'SKIPPED') {
+          statusBadgeClass = 'status-skipped';
+          statusText = '跳过 (SKIPPED)';
+          cardBorderClass = 'skipped-card';
         }
 
         // 渲染参数输入框
@@ -2261,11 +2497,24 @@
         const isRunning = state.isBusy && state.currentRunningKey === caseKey;
         const status = isRunning ? 'RUNNING' : (result.status || 'IDLE');
 
+        // 0. 过滤可见性动态同步
+        if (state.statusFilter !== 'ALL') {
+          let visible = true;
+          if (state.statusFilter === 'SUCCESS') visible = (status === 'SUCCESS');
+          else if (state.statusFilter === 'FAILED') visible = (status === 'FAILED');
+          else if (state.statusFilter === 'RUNNING') visible = (status === 'RUNNING');
+          else if (state.statusFilter === 'IDLE') visible = (status === 'IDLE');
+          card.style.display = visible ? 'flex' : 'none';
+        } else {
+          card.style.display = 'flex';
+        }
+
         // 1. 边框状态
-        card.classList.remove('running', 'success-card', 'failed-card');
+        card.classList.remove('running', 'success-card', 'failed-card', 'skipped-card');
         if (status === 'RUNNING') card.classList.add('running');
         else if (status === 'SUCCESS') card.classList.add('success-card');
         else if (status === 'FAILED') card.classList.add('failed-card');
+        else if (status === 'SKIPPED') card.classList.add('skipped-card');
 
         // 2. 状态徽标
         const badge = card.querySelector('.status-badge');
@@ -2273,12 +2522,14 @@
           badge.className = 'status-badge ' + (
             status === 'RUNNING' ? 'status-running' :
               status === 'SUCCESS' ? 'status-success' :
-                status === 'FAILED' ? 'status-failed' : 'status-idle'
+                status === 'FAILED' ? 'status-failed' :
+                  status === 'SKIPPED' ? 'status-skipped' : 'status-idle'
           );
           badge.textContent = (
             status === 'RUNNING' ? '执行中...' :
               status === 'SUCCESS' ? '通过 (SUCCESS)' :
-                status === 'FAILED' ? '失败 (FAILED)' : '未执行'
+                status === 'FAILED' ? '失败 (FAILED)' :
+                  status === 'SKIPPED' ? '跳过 (SKIPPED)' : '未执行'
           );
         }
 
@@ -2439,6 +2690,133 @@
     el.btnSaveConfig.addEventListener('click', saveGlobalConfigForm);
     el.btnRunSelected.addEventListener('click', runSelectedCases);
     el.btnClearResults.addEventListener('click', clearResults);
+
+    // 状态筛选切换
+    function setStatusFilter(status) {
+      state.statusFilter = status;
+      document.querySelectorAll('.status-filter-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-status') === status);
+      });
+      document.querySelectorAll('.stat-card').forEach(card => card.classList.remove('active-filter'));
+      if (status === 'SUCCESS') document.getElementById('cardStatSuccess')?.classList.add('active-filter');
+      else if (status === 'FAILED') document.getElementById('cardStatFailed')?.classList.add('active-filter');
+      else if (status === 'RUNNING') document.getElementById('cardStatRunning')?.classList.add('active-filter');
+      else if (status === 'ALL') document.getElementById('cardStatTotal')?.classList.add('active-filter');
+      renderCaseGrid();
+    }
+
+    function resetFilters() {
+      state.searchKeyword = '';
+      state.statusFilter = 'ALL';
+      if (el.searchInput) el.searchInput.value = '';
+      setStatusFilter('ALL');
+    }
+
+    async function rerunFailedCases() {
+      try {
+        const failedKeys = [];
+        Object.entries(state.results).forEach(([k, r]) => {
+          if (r.status === 'FAILED') failedKeys.push(k);
+        });
+        if (failedKeys.length === 0) {
+          showToast('当前暂无失败用例');
+          return;
+        }
+        showToast(`正在重跑 ${failedKeys.length} 个失败用例...`);
+        const res = await fetch('/api/test/run-failed', { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          expandLogDrawer();
+          showToast(data.message || '重跑任务已提交');
+          await loadResults();
+          updateCardsStatusInPlace();
+        } else {
+          showToast('重跑失败: ' + (data.message || '未知错误'));
+        }
+      } catch (err) {
+        showToast('重跑异常: ' + err.message);
+      }
+    }
+
+    function copyTestSummary() {
+      const results = state.results || {};
+      const cases = state.cases || [];
+      const total = cases.length;
+      let pass = 0, fail = 0, running = 0, idle = 0, skipped = 0;
+      const failedList = [];
+      const skippedList = [];
+      cases.forEach(c => {
+        const r = results[c.caseKey];
+        if (!r || r.status === 'IDLE') idle++;
+        else if (r.status === 'SUCCESS') pass++;
+        else if (r.status === 'FAILED') {
+          fail++;
+          failedList.push(`- [${c.pocSection || c.caseKey}] ${c.name}: ${r.summary || '执行失败'} (耗时 ${r.durationMs || 0}ms)`);
+        } else if (r.status === 'SKIPPED') {
+          skipped++;
+          skippedList.push(`- [${c.pocSection || c.caseKey}] ${c.name}: ${r.summary || '已跳过'}`);
+        } else if (r.status === 'RUNNING') running++;
+      });
+      const now = new Date().toLocaleString();
+      let text = `【TLQ-CN 测试执行简报】\n时间: ${now}\n概览: 总计 ${total} 项 | 通过: ${pass} | 失败: ${fail} | 跳过: ${skipped} | 运行中: ${running} | 未执行: ${idle}\n`;
+      if (failedList.length > 0) {
+        text += `\n[失败用例清单 (${fail}项)]:\n` + failedList.join('\n');
+      } else if (pass > 0) {
+        text += `\n所有已执行用例全部通过验证！`;
+      }
+      if (skippedList.length > 0) {
+        text += `\n\n[跳过用例清单 (${skipped}项，不计入通过)]:\n` + skippedList.join('\n');
+      }
+      navigator.clipboard.writeText(text).then(() => {
+        showToast('测试执行简报已复制到剪贴板');
+      }).catch(err => {
+        showToast('复制失败: ' + err.message);
+      });
+    }
+
+    // 导出最近一次运行的测试报告（md / html），通过 fetch 携带鉴权头后以 Blob 下载
+    async function exportReport(format) {
+      try {
+        showToast('正在生成测试报告...');
+        const res = await fetch(`/api/test/report?format=${format}`, { headers: authHeaders() });
+        if (!res.ok) {
+          showToast('导出失败: HTTP ' + res.status);
+          return;
+        }
+        const blob = await res.blob();
+        const dispo = res.headers.get('Content-Disposition') || '';
+        const match = dispo.match(/filename="?([^";]+)"?/i);
+        const fileName = match ? match[1] : `tlqcn-report.${format === 'html' ? 'html' : 'md'}`;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        showToast('报告已下载: ' + fileName);
+      } catch (err) {
+        showToast('导出异常: ' + err.message);
+      }
+    }
+
+    // 绑定状态筛选按钮与统计指标卡快捷筛选
+    document.querySelectorAll('.status-filter-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        setStatusFilter(btn.getAttribute('data-status'));
+      });
+    });
+
+    document.getElementById('cardStatTotal')?.addEventListener('click', () => setStatusFilter('ALL'));
+    document.getElementById('cardStatSuccess')?.addEventListener('click', () => setStatusFilter('SUCCESS'));
+    document.getElementById('cardStatFailed')?.addEventListener('click', () => setStatusFilter('FAILED'));
+    document.getElementById('cardStatRunning')?.addEventListener('click', () => setStatusFilter('RUNNING'));
+
+    document.getElementById('btnRerunFailed')?.addEventListener('click', rerunFailedCases);
+    document.getElementById('btnCopySummary')?.addEventListener('click', copyTestSummary);
+    document.getElementById('btnExportMd')?.addEventListener('click', () => exportReport('md'));
+    document.getElementById('btnExportHtml')?.addEventListener('click', () => exportReport('html'));
 
     el.masterCheck.addEventListener('change', () => {
       const visibleCheckboxes = document.querySelectorAll('.case-select-check');

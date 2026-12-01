@@ -17,12 +17,17 @@ import java.util.Map;
 public class TestResult {
 
     /**
+     * 所属运行编号（Run），便于按批次导出报告
+     */
+    private String runId;
+
+    /**
      * 用例标识键
      */
     private String caseKey;
 
     /**
-     * 执行状态：IDLE (未运行), RUNNING (运行中), SUCCESS (成功), FAILED (失败)
+     * 执行状态：RUNNING / SUCCESS / FAILED / SKIPPED
      */
     private String status;
 

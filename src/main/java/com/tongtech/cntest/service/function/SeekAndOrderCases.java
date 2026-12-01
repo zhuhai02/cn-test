@@ -382,13 +382,13 @@ public class SeekAndOrderCases extends FunctionTestSupport {
         Producer<Long> producer = null;
         Consumer<Long> consumer = null;
         try {
-            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "启动 Exclusive 独占单通道零缓存阻塞拉取消费者...");
+            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "启动 Exclusive 独占单通道消费者...");
+            // 注意：不能设 receiverQueueSize(0)，否则客户端禁止 receive(timeout)（InvalidConfigurationException）
             consumer = tlqcnClient.newConsumer(Schema.INT64)
                     .topic(orderRetryTopic)
                     .consumerName("order_retry_consumer")
                     .subscriptionName("order_retry_sub")
                     .subscriptionType(SubscriptionType.Exclusive)
-                    .receiverQueueSize(0)
                     .negativeAckRedeliveryDelay(2, TimeUnit.SECONDS)
                     .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                     .subscribe();

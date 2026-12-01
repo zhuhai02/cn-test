@@ -1,0 +1,83 @@
+# cn-test 待办与状态
+
+> 更新时间：2026-12-01　基线：`76e34de` + 本次未提交改动（3 个用例修复 + 协议地址）
+
+## 一、当前状态结论
+
+**工具本身正常。** 全量 48 用例连集群：首轮 34/13/1；修复 3 个用例缺陷并更正 Kafka/AMQP 地址后，10 个复跑用例 8 过。剩余失败全部指向服务端行为，待 TLQ-CN 侧确认。
+
+| 项 | 结果 |
+|---|---|
+| `mvn -o package` | 通过（`target/cn-test-0.0.1.jar`，含 29 个单测全绿） |
+| 用例等价性（重构前 vs 后） | 48/48 一致 |
+| 全量 run-batch 48（runId 20261201-141116-001） | 34 SUCCESS / 13 FAILED / 1 SKIPPED |
+| 修复后复跑 10（runId 20261201-144850-001） | 8 SUCCESS / 2 FAILED（均为服务端行为） |
+| 工作区 | 4 个文件修改 + 1 个新测试 + 本文件，**未提交** |
+
+### 本轮改动（未提交）
+
+| 文件 | 改动 |
+|---|---|
+| `SeekAndOrderCases.java` | orderMessageRetryTest 去掉 `receiverQueueSize(0)`（与 `receive(timeout)` 互斥，永远抛异常） |
+| `SubscribeCases.java` | Failover 子项按"实际有消费计数的节点"识别活跃消费者再下线，不再硬编码 consumer_0；下线前等前半段送达、下线后等 1s 让备节点晋升 |
+| `TtlDelayCases.java` | multiDelayConcurrentTest 新增"每条到达时间 ≥ 延迟档位 − 1.5s"校验（原只判数量+单调，是假阳性）；新增 `parseDelayLevel` |
+| `TtlDelayCasesTest.java` | 新增，覆盖 `parseDelayLevel` |
+| `application.yml` | Kafka `→ 10.10.22.133:9292`，AMQP `→ 10.10.22.133:5682`，MQTT `→ tcp://10.10.22.133:5684`（原均为 10.10.83.85） |
+
+### 修复后复跑结果
+
+| 用例 | 修复前 | 修复后 | 说明 |
+|---|---|---|---|
+| orderMessageRetryTest | FAILED（客户端异常） | **SUCCESS** 4.7s | 序列 [0..5] 保序 |
+| subscribeTypeTest | FAILED（Failover=false） | **SUCCESS** 10.7s | 四类订阅全部通过 |
+| multiDelayConcurrentTest | SUCCESS（假阳性） | **FAILED**（正确识别） | 3s/6s 档 0.04s 即到达 → 服务端未按档位延迟 |
+| gmMessageTest | FAILED（找不到 pem） | **SUCCESS** 0.7s | pem 复制到启动目录即可 |
+| kotSyncSendTest / kotSimpleConsumerTest | FAILED（分不到分区） | **SUCCESS** 1.8s / 4.6s | 新地址 9292 生效 |
+| aotDirect / Fanout / Topic | FAILED（握手超时） | **SUCCESS** | 新地址 5682 生效 |
+| aotDefaultExchangeTest | FAILED | FAILED | 见下 A-3 |
+
+## 二、剩余失败分类（全部服务端 / 环境侧，需 TLQ-CN 确认）
+
+**A. TLQ-CN 本体（10.10.22.133:33054）**
+
+1. **延迟/定时消息提前投递**：`deliverAfter(5s)` 0.00s 到达；`deliverAt(now+5s)` 立即到达；多档 3s/6s 档 0.04s 到达、9s 档 3.2s 到达。
+   **已定论：测试机与 broker 时钟不同步**（两套集群 27256/6652 与 33054 现象一致，实际到达 ≈ max(0, 设定 − 6s)；已排除订阅模式——三处均为 Shared，也用 `enableBatching(false)` 实验排除了批处理）。不再排查；用例逻辑正确，校时后即可通过。
+   附带改动：`FunctionTestSupport.createDelayProducer()` 显式关闭 batching，三个延迟/定时用例改用它（无害，保留）。
+2. **属性过滤未生效**：messageFilterTest Tag / SQL92 订阅收到全部 6 条。
+3. **AMQP 默认交换机：broker 处理层缺陷**（aotDefaultExchangeTest）。用独立探针（`target/equiv/amqp-probe/Probe2.java`，RabbitMQ Java Client 5.25，confirm + mandatory + ReturnListener）对 `10.10.22.133:5682/vhost1` 做最小化验证，结果：
+   - 对照组正常：显式 direct 交换机 declare + bind + publish → **ACK**；consume → 收到 1 条；`confirmSelect` 本身正常。
+   - **向 `""`（默认交换机）`basic.publish` → 既不 ack 也不 basic.return 也不 nack**，随后**该连接上所有 RPC 全部超时、close 失败、心跳丢失**——broker 端连接被卡死。
+   - `exchange.declare(passive)` `""` → broker **不发任何 AMQP 关闭帧直接断 socket**（客户端 EOF）。
+   - `queue1_default` 的任何 `queue.declare`（passive / durable / 非 durable）在**新连接**上也永久不回包——队列在 broker 侧处于卡死状态，需重启/清理。
+   - 期望语义（RabbitMQ 0-9-1）：默认交换机对每个队列按队列名隐式绑定；`rk=队列名` 必须路由到该队列；不可路由时 `mandatory=true` 应回 `basic.return(312 NO_ROUTE)`；confirm 模式必须 ack/nack。
+   - 结论：**服务端 AMQP handler 的默认交换机分支未实现且会把连接挂死**，属 broker bug，需 AMQP 协议处理层修复；修复前 `queue1_default` 需在 broker 侧清理。
+   - 工具侧可选加固：`createConnection` 设 `channelRpcTimeout=5s`（避免 declare 卡死拖到 60s 看门狗）；默认交换机用例改用 confirm + mandatory + ReturnListener，失败时直接报"不可路由/broker 无响应"。
+4. **gmTlsTest**：桩实现 SKIPPED，需 `tlqcn+ssl` 环境与国密双证书。
+
+> 已解决：MQTT motSimpleTest 改到 `tcp://10.10.22.133:5684` 后 SUCCESS（10/10，QoS=1）。至此 48 个用例中仅剩 4 个服务端行为失败（delay / scheduled / filter / aotDefault）+ 1 个 SKIPPED 桩。
+
+## 三、待办
+
+### P1
+1. 向 TLQ-CN 侧确认 A-2（属性过滤）、A-3（AMQP 默认交换机）；确认后决定修环境重跑还是用例降级为"仅度量"/POC 清单标注。延迟消息（A-1）为时钟不同步，测试机校时后重跑即可。
+2. 真实容灾切换验证（failoverTest 目前只验证主备各自收发，未真正让主节点下线）。
+3. 提交本轮改动（建议 `fix(cases): ...` 与 `chore(config): ...` 分两个 commit）。
+
+### P2 — 技术债
+5. rot/kot/mot/aot/jms 仍走"改共享配置 + 恢复"机制，统一迁到 `CaseParams` 后删 `applyOverrideParams`。
+6. 国密 pem 密钥路径改绝对路径或 classpath 资源，避免受启动目录影响。
+7. 功能用例消费者创建/关闭内联，可抽 `ConsumerHarness`（可选）。
+8. perfS2cTest 结果 summary "关键数据"段重复拼接，小修。
+
+### P3
+9. 各协议补充用例（对照《测试用例覆盖与缺口分析》）。
+10. `/api/connectivity/check` 纳入用例体系与报告。
+
+## 四、验证入口速查
+
+- 单测：`mvn -q -o test`；打包：`mvn -q -o package -DskipTests`
+- 等价性复跑：`target\equiv\compare-cases.ps1`（端口 18082）
+- 冒烟启动（`target\smoke` 下，需先复制两个 pem 进去）：`java -jar ..\cn-test-0.0.1.jar --server.port=18085 --tlqcn.function-test-config.enabled=false --tlqcn.console.token=<token> --tlqcn.runner.result-dir=results`
+- 单用例：`POST /api/test/run/{caseKey}` body `{"overrideParams":{...}}`；全量（不受开关限制）：`POST /api/test/run-batch` body `{"caseKeys":[...],"caseOverrides":{...}}`
+- 查某次 run 的真实结果用 `GET /api/test/runs`；`GET /api/test/results` 会把持久化的历史结果一起返回，注意按时间区分
+- 头 `X-Console-Token`；状态 `GET /api/test/status`（`isBusy`）

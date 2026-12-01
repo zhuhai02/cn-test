@@ -192,7 +192,7 @@ public class TtlDelayCases extends FunctionTestSupport {
                     .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                     .subscribe();
 
-            producer = createProducer(delayTopic, Schema.STRING);
+            producer = createDelayProducer(delayTopic, Schema.STRING);
             TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "发送设定延迟 " + delaySec + " 秒的单档消息...");
             long sendTime = System.currentTimeMillis();
             String delayPayload = "延时消息内容";
@@ -231,6 +231,15 @@ public class TtlDelayCases extends FunctionTestSupport {
             TestLogHelper.safeClose(consumer, "DelayConsumer", log, FUNCTION_TEST);
             TestLogHelper.safeClose(producer, "DelayProducer", log, FUNCTION_TEST);
         }
+    }
+
+    /** 从多延迟用例的消息体 "delay-{level}s-num-{i}" 解析延迟档位（秒），解析失败返回 -1 */
+    static int parseDelayLevel(String payload) {
+        if (payload == null) {
+            return -1;
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^delay-(\\d+)s-num-\\d+$").matcher(payload);
+        return m.find() ? Integer.parseInt(m.group(1)) : -1;
     }
 
     // ====================================================================================
@@ -292,7 +301,7 @@ public class TtlDelayCases extends FunctionTestSupport {
                     .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                     .subscribe();
 
-            producer = createProducer(multiDelayTopic, Schema.STRING);
+            producer = createDelayProducer(multiDelayTopic, Schema.STRING);
             long baseTime = System.currentTimeMillis();
             TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "并发发送多档延迟消息: " + Arrays.toString(delayLevelsSec) + "s...");
 
@@ -310,6 +319,7 @@ public class TtlDelayCases extends FunctionTestSupport {
             TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "按时序拉取并核验多档到货先后保序性...");
             List<String> receivedPayloads = new ArrayList<>();
             List<Double> actualDelays = new ArrayList<>();
+            List<Integer> expectedLevels = new ArrayList<>();
 
             long deadline = baseTime + (delayLevelsSec[delayLevelsSec.length - 1] + 10) * 1000L;
             while (receivedPayloads.size() < totalExpected && System.currentTimeMillis() < deadline) {
@@ -319,6 +329,7 @@ public class TtlDelayCases extends FunctionTestSupport {
                     consumer.acknowledge(msg);
                     receivedPayloads.add(msg.getValue());
                     actualDelays.add(delaySec);
+                    expectedLevels.add(parseDelayLevel(msg.getValue()));
                     TestLogHelper.logReceive(log, FUNCTION_TEST, receivedPayloads.size(), totalExpected,
                             "multi_delay_consumer",
                             msg.getMessageId(), msg.getValue(), String.format("距发射耗时: %.2fs", delaySec));
@@ -327,6 +338,16 @@ public class TtlDelayCases extends FunctionTestSupport {
 
             boolean countMatch = (receivedPayloads.size() == totalExpected);
             boolean timingCorrect = true;
+            // 每条消息不得早于其延迟档位到达（允许 1.5s 时钟/调度容差），否则说明服务端未按档位延迟投递
+            for (int i = 0; i < actualDelays.size(); i++) {
+                int level = expectedLevels.get(i);
+                if (level > 0 && actualDelays.get(i) < level - 1.5) {
+                    timingCorrect = false;
+                    log.error(FUNCTION_TEST, "延迟消息提前投递: 第{}条<{}> 设定延迟{}s, 实际到达耗时{}s",
+                            i + 1, receivedPayloads.get(i), level, actualDelays.get(i));
+                }
+            }
+            // 多档并发时按档位升序到达：后一条不得明显早于前一条
             for (int i = 1; i < actualDelays.size(); i++) {
                 if (actualDelays.get(i) < actualDelays.get(i - 1) - 1.5) {
                     timingCorrect = false;
@@ -337,7 +358,7 @@ public class TtlDelayCases extends FunctionTestSupport {
 
             long duration = System.currentTimeMillis() - start;
             boolean pass = countMatch && timingCorrect;
-            String summary = String.format("多延迟并发验证%s: 期望接收=%d, 实际接收=%d, 时序保序=%s",
+            String summary = String.format("多延迟并发验证%s: 期望接收=%d, 实际接收=%d, 按档位准时到达=%s",
                     pass ? "通过" : "未达预期", totalExpected, receivedPayloads.size(), timingCorrect);
 
             TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.2", "延迟消息-多延迟并发", pass, summary,
@@ -385,7 +406,7 @@ public class TtlDelayCases extends FunctionTestSupport {
                     .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                     .subscribe();
 
-            producer = createProducer(scheduledTopic, Schema.STRING);
+            producer = createDelayProducer(scheduledTopic, Schema.STRING);
             LocalDateTime targetTime = LocalDateTime.now().plusSeconds(scheduleDelaySec);
             long targetTimestamp = targetTime.atZone(ZoneId.of("Asia/Shanghai")).toInstant().toEpochMilli();
 

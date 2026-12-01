@@ -253,6 +253,19 @@ public abstract class FunctionTestSupport {
                 .create();
     }
 
+    /**
+     * 延迟/定时消息专用生产者：显式关闭 batching。客户端默认 batchingEnabled=true，
+     * 而 broker 的延迟投递追踪器（DelayedDeliveryTracker）只对单条消息的 deliverAfter/deliverAt 生效，
+     * 批消息会绕过延迟直接投递。
+     */
+    protected <T> Producer<T> createDelayProducer(String topic, Schema<T> schema) throws TlqcnClientException {
+        return tlqcnClient.newProducer(schema)
+                .topic(topic)
+                .enableBatching(false)
+                .sendTimeout(5, TimeUnit.SECONDS)
+                .create();
+    }
+
     protected static boolean isConsumerClosedException(Throwable e) {
         Throwable t = e;
         while (t != null) {

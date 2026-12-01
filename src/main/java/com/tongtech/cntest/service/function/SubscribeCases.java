@@ -32,6 +32,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import com.tongtech.cntest.runner.CaseParams;
 import org.springframework.stereotype.Component;
 
@@ -97,6 +98,8 @@ public class SubscribeCases extends FunctionTestSupport {
         Map<String, AtomicInteger> countPerConsumer = new ConcurrentHashMap<>();
         AtomicInteger totalReceived = new AtomicInteger(0);
         Map<String, Set<String>> keyToConsumersMap = new ConcurrentHashMap<>();
+        // Failover 子项：记录被主动下线的活跃消费者名（由 broker 选出，不一定是 consumer_0）
+        AtomicReference<String> closedActiveConsumer = new AtomicReference<>();
         Producer<Long> producer = null;
 
         try {
@@ -143,12 +146,27 @@ public class SubscribeCases extends FunctionTestSupport {
 
             for (long i = 0; i < count; i++) {
                 if (subscriptionType == SubscriptionType.Failover && i == count / 2 && consumers.size() > 1) {
-                    Consumer<Long> primary = consumers.remove(0);
+                    // Failover 的活跃消费者由 broker 决定（通常是先完成订阅的那个），不能假定是 consumer_0；
+                    // 先等前半段消息送达，再按"实际有消费计数"的节点识别活跃消费者并下线它。
+                    long waitDeadline = System.currentTimeMillis() + 5000;
+                    while (totalReceived.get() < i && System.currentTimeMillis() < waitDeadline) {
+                        Thread.sleep(100);
+                    }
+                    Consumer<Long> primary = consumers.get(0);
+                    for (Consumer<Long> c : consumers) {
+                        if (countPerConsumer.get(c.getConsumerName()).get() > 0) {
+                            primary = c;
+                            break;
+                        }
+                    }
+                    consumers.remove(primary);
+                    closedActiveConsumer.set(primary.getConsumerName());
                     try {
                         primary.close();
                     } catch (Exception ignored) {
                     }
-                    log.info(FUNCTION_TEST, "   [Failover 故障切换] 模拟下线主消费者<{}>，备消费者接管...", primary.getConsumerName());
+                    log.info(FUNCTION_TEST, "   [Failover 故障切换] 模拟下线活跃消费者<{}>，备消费者接管...", primary.getConsumerName());
+                    Thread.sleep(1000);
                 }
 
                 MessageId sendId;
@@ -187,13 +205,14 @@ public class SubscribeCases extends FunctionTestSupport {
                     break;
                 }
                 case Failover: {
-                    int primaryCount = countPerConsumer
-                            .getOrDefault(subscriptionType + "_consumer_0", new AtomicInteger(0)).get();
-                    int standbyCount = countPerConsumer
-                            .getOrDefault(subscriptionType + "_consumer_1", new AtomicInteger(0)).get();
+                    String closedName = closedActiveConsumer.get();
+                    int primaryCount = (closedName != null)
+                            ? countPerConsumer.getOrDefault(closedName, new AtomicInteger(0)).get()
+                            : 0;
+                    int standbyCount = totalReceived.get() - primaryCount;
                     pass = (primaryCount > 0) && (standbyCount > 0) && (totalReceived.get() >= count);
-                    log.info(FUNCTION_TEST, "   [Failover 主备切换判定] 主节点消费: {}, 备节点接管消费: {}, 总计: {}/{}, 故障接管断言: {}",
-                            primaryCount, standbyCount, totalReceived.get(), count, pass);
+                    log.info(FUNCTION_TEST, "   [Failover 主备切换判定] 已下线活跃节点<{}>消费: {}, 其余节点接管消费: {}, 总计: {}/{}, 故障接管断言: {}",
+                            closedName, primaryCount, standbyCount, totalReceived.get(), count, pass);
                     break;
                 }
                 case Key_Shared: {

@@ -26,6 +26,7 @@
 
 ```text
 cn-test/
+├── package.ps1                           # 交付包一键打包脚本（产物：package\ 与 target\cn-test-pkg.tar）
 ├── pom.xml                               # Maven 依赖与分离式打包配置
 ├── gm_PrivateKey.pem / gm_PublicKey.pem  # 国密 SM2 公私钥（测试用）
 ├── docs/                                 # 设计说明、POC 用例覆盖分析、多协议充分性评审
@@ -277,6 +278,9 @@ tlqcn:
 # 分离式打包：依赖 → lib/，配置 → resources-application/
 mvn clean package -DskipTests
 java -Xms1g -Xmx2g -Dloader.path=lib/ -jar cn-test-0.0.1.jar
+
+# 交付包一键打包（Windows）：编译 → 同步 package\（thin jar + lib + 外置配置 + 密钥 + usage.md）→ target\cn-test-pkg.tar
+.\package.ps1            # -SkipBuild 仅重新同步；-NoTar 不生成 tar
 ```
 
 ### 6.2 控制台

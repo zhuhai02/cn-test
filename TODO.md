@@ -75,7 +75,7 @@
 
 ## 四、验证入口速查
 
-- 单测：`mvn -q -o test`；打包：`mvn -q -o package -DskipTests`
+- 单测：`mvn -q -o test`；打包：`mvn -q -o package -DskipTests`；交付包：`.\package.ps1`（同步 `package\` 并生成 `target\cn-test-pkg.tar`）
 - 等价性复跑：`target\equiv\compare-cases.ps1`（端口 18082）
 - 冒烟启动（`target\smoke` 下，需先复制两个 pem 进去）：`java -jar ..\cn-test-0.0.1.jar --server.port=18085 --tlqcn.function-test-config.enabled=false --tlqcn.console.token=<token> --tlqcn.runner.result-dir=results`
 - 单用例：`POST /api/test/run/{caseKey}` body `{"overrideParams":{...}}`；全量（不受开关限制）：`POST /api/test/run-batch` body `{"caseKeys":[...],"caseOverrides":{...}}`

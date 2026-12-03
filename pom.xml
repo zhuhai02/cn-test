@@ -49,39 +49,8 @@
     <dependency>
       <groupId>com.tongtech.tlqcn</groupId>
       <artifactId>tlqcn-client-all</artifactId>
-      <version>10.0.5.0</version>
+      <version>10.X.7.0</version>
     </dependency>
-
-    <dependency>
-      <groupId>com.tongtech.tlqcn</groupId>
-      <artifactId>tlqcn-client-gm </artifactId>
-      <version>10.0.5.0</version>
-    </dependency>
-
-    <dependency>
-      <groupId>com.tencent.kona</groupId>
-      <artifactId>kona-crypto</artifactId>
-      <version>1.0.9</version>
-    </dependency>
-
-    <dependency>
-      <groupId>com.tencent.kona</groupId>
-      <artifactId>kona-pkix</artifactId>
-      <version>1.0.9</version>
-    </dependency>
-
-    <dependency>
-      <groupId>com.tencent.kona</groupId>
-      <artifactId>kona-ssl</artifactId>
-      <version>1.0.9</version>
-    </dependency>
-
-    <dependency>
-      <groupId>com.tencent.kona</groupId>
-      <artifactId>kona-provider</artifactId>
-      <version>1.0.9</version>
-    </dependency>
-
     <dependency>
       <groupId>org.apache.rocketmq</groupId>
       <artifactId>rocketmq-client</artifactId>

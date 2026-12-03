@@ -1,25 +1,17 @@
 package com.tongtech.cntest.service.api;
 
+import com.tongtech.cntest.runner.CaseParams;
+
+/**
+ * AMQP 协议用例集。每个方法对应一个 @TestCase，参数统一通过 {@link CaseParams} 显式传入。
+ */
 public interface AotTestService {
-    void startTest();
 
-    void defaultExchangeTest();
+    void defaultExchangeTest(CaseParams p);
 
-    /**
-     * 向下兼容历史拼写方法
-     */
-    default void defaulExchangeTest() {
-        defaultExchangeTest();
-    }
+    void directExchangeTest(CaseParams p);
 
-    void directExchangeTest();
+    void fanoutExchangeTest(CaseParams p);
 
-    void fanoutExchangeTest();
-
-    void topicExchangeTest();
-
-    /**
-     * 刷新运行时动态配置参数
-     */
-    default void refreshParams() {}
+    void topicExchangeTest(CaseParams p);
 }

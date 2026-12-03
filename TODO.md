@@ -64,7 +64,7 @@
 3. 提交本轮改动（建议 `fix(cases): ...` 与 `chore(config): ...` 分两个 commit）。
 
 ### P2 — 技术债
-5. rot/kot/mot/aot/jms 仍走"改共享配置 + 恢复"机制，统一迁到 `CaseParams` 后删 `applyOverrideParams`。
+5. ~~rot/kot/mot/aot/jms 仍走"改共享配置 + 恢复"机制~~ 已完成（2026-12-03）：五个协议用例改为 `CaseParams` 显式传参、客户端按用例创建/关闭，`applyOverrideParams` 与各 Service 的 `refreshParams/startTest` 已删除；协议用例参数列表新增 `url`（JMS 为 broker/web service url）可在界面/REST 临时覆盖。待办：RocketMQ 环境恢复后复跑 rot 五个用例确认。
 6. 国密 pem 密钥路径改绝对路径或 classpath 资源，避免受启动目录影响。
 7. 功能用例消费者创建/关闭内联，可抽 `ConsumerHarness`（可选）。
 8. perfS2cTest 结果 summary "关键数据"段重复拼接，小修。

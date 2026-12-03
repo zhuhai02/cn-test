@@ -2,7 +2,6 @@ package com.tongtech.cntest.controller;
 
 import com.tongtech.cntest.config.TlqcnProperties;
 import com.tongtech.cntest.runner.TestRunnerService;
-import com.tongtech.cntest.service.api.*;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
@@ -22,27 +21,12 @@ public class TestConfigController {
 
     private final TlqcnProperties tlqcnProperties;
     private final TestRunnerService testRunnerService;
-    private final RotTestService rotTestService;
-    private final KotTestService kotTestService;
-    private final MotTestService motTestService;
-    private final AotTestService aotTestService;
-    private final JmsTestService jmsTestService;
 
     @Autowired
     public TestConfigController(TlqcnProperties tlqcnProperties,
-                                TestRunnerService testRunnerService,
-                                RotTestService rotTestService,
-                                KotTestService kotTestService,
-                                MotTestService motTestService,
-                                AotTestService aotTestService,
-                                JmsTestService jmsTestService) {
+                                TestRunnerService testRunnerService) {
         this.tlqcnProperties = tlqcnProperties;
         this.testRunnerService = testRunnerService;
-        this.rotTestService = rotTestService;
-        this.kotTestService = kotTestService;
-        this.motTestService = motTestService;
-        this.aotTestService = aotTestService;
-        this.jmsTestService = jmsTestService;
     }
 
     /**
@@ -198,13 +182,7 @@ public class TestConfigController {
             }
         }
 
-        // 统一刷新所有测试服务与用例元数据状态
-        // 原生功能与压测用例在每次执行时通过 CaseParams 读取配置，无需在此刷新
-        rotTestService.refreshParams();
-        kotTestService.refreshParams();
-        motTestService.refreshParams();
-        aotTestService.refreshParams();
-        jmsTestService.refreshParams();
+        // 统一刷新用例元数据状态：所有用例（含各协议用例）在每次执行时通过 CaseParams 读取配置，无需逐个服务回灌
         testRunnerService.refreshAllCaseParams();
 
         // 将最新配置持久化回写至 application.yml 文件

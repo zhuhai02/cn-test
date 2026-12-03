@@ -6,7 +6,6 @@ import com.tongtech.cntest.model.TestResult;
 import com.tongtech.cntest.registry.TestResultRegistry;
 import com.tongtech.cntest.runner.annotation.Param;
 import com.tongtech.cntest.runner.annotation.TestCase;
-import com.tongtech.cntest.service.api.*;
 import com.tongtech.cntest.utils.TestLogHelper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -100,8 +99,6 @@ public class TestRunnerServiceWatchdogTest {
         testResultRegistry = new TestResultRegistry();
 
         testRunnerService = new TestRunnerService(
-                mock(RotTestService.class), mock(AotTestService.class),
-                mock(KotTestService.class), mock(MotTestService.class), mock(JmsTestService.class),
                 tlqcnProperties, registry, testResultRegistry
         );
         testRunnerService.init();

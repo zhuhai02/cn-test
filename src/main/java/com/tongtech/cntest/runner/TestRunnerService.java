@@ -6,7 +6,6 @@ import com.tongtech.cntest.model.TestResult;
 import com.tongtech.cntest.model.TestRun;
 import com.tongtech.cntest.registry.TestResultRegistry;
 import com.tongtech.cntest.runner.annotation.CaseCategory;
-import com.tongtech.cntest.service.api.*;
 import com.tongtech.cntest.utils.CaseContext;
 import com.tongtech.cntest.utils.EnvironmentUtil;
 import com.tongtech.cntest.utils.TestLogHelper;
@@ -23,20 +22,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * 统一测试用例调度执行服务。
  * <p>
- * 用例元数据统一来源于 {@link TestCaseRegistry}（@TestCase 注解扫描）；本类只负责调度、看门狗、参数临时覆盖与结果落账。
- * 各协议 *TestService 仅用于参数覆盖后的 refreshParams 回灌；原生功能与压测用例已改为 CaseParams 显式传参
- * （见 FunctionTestSupport#prepare / PerfTestSupport#preparePerf）。
+ * 用例元数据统一来源于 {@link TestCaseRegistry}（@TestCase 注解扫描）；本类只负责调度、看门狗与结果落账。
+ * 所有用例（含各协议用例）统一通过 {@link CaseParams} 显式接收"默认参数 + 界面临时参数"合并后的生效值，
+ * 不再修改共享的 TlqcnProperties，因此无需执行后恢复。
  * </p>
  */
 @Slf4j
 @Service
 public class TestRunnerService {
 
-    private final RotTestService rotTestService;
-    private final AotTestService aotTestService;
-    private final KotTestService kotTestService;
-    private final MotTestService motTestService;
-    private final JmsTestService jmsTestService;
     private final TlqcnProperties tlqcnProperties;
     private final TestCaseRegistry caseRegistry;
     private final TestResultRegistry testResultRegistry;
@@ -65,19 +59,9 @@ public class TestRunnerService {
     private volatile Object currentRunToken = null;
 
     @Autowired
-    public TestRunnerService(RotTestService rotTestService,
-            AotTestService aotTestService,
-            KotTestService kotTestService,
-            MotTestService motTestService,
-            JmsTestService jmsTestService,
-            TlqcnProperties tlqcnProperties,
+    public TestRunnerService(TlqcnProperties tlqcnProperties,
             TestCaseRegistry caseRegistry,
             TestResultRegistry testResultRegistry) {
-        this.rotTestService = rotTestService;
-        this.aotTestService = aotTestService;
-        this.kotTestService = kotTestService;
-        this.motTestService = motTestService;
-        this.jmsTestService = jmsTestService;
         this.tlqcnProperties = tlqcnProperties;
         this.caseRegistry = caseRegistry;
         this.testResultRegistry = testResultRegistry;
@@ -507,7 +491,6 @@ public class TestRunnerService {
             return;
         }
         Map<String, Object> effectiveParams = buildEffectiveParams(meta, overrideParams);
-        Runnable restoreAction = applyOverrideParams(caseKey, effectiveParams);
 
         long watchdogTimeoutMs = calculateWatchdogTimeoutMs(meta, effectiveParams);
         testResultRegistry.startRunning(caseKey, effectiveParams);
@@ -557,13 +540,6 @@ public class TestRunnerService {
                     e);
         } finally {
             TestLogHelper.unbind(ctx);
-            if (restoreAction != null) {
-                try {
-                    restoreAction.run();
-                } catch (Exception e) {
-                    log.warn("[TestRunner] 恢复用例临时参数失败: {}", e.getMessage());
-                }
-            }
         }
     }
 
@@ -624,225 +600,6 @@ public class TestRunnerService {
             log.info("========== [TestRunner] 用例执行完成: {} ({}) 耗时: {}ms 结论: {} ==========",
                     meta.getName(), caseKey, duration, summary);
         }
-    }
-
-    /**
-     * 将临时参数应用到运行时对象并通知对应协议 Service 重新加载
-     *
-     * @return 恢复动作（执行完用例后还原全局配置），无需恢复时返回 null
-     */
-    private Runnable applyOverrideParams(String caseKey, Map<String, Object> overrideParams) {
-        if (overrideParams == null || overrideParams.isEmpty()) {
-            return null;
-        }
-        List<Runnable> restores = new ArrayList<>();
-
-        if (caseKey.startsWith("rot")) {
-            TlqcnProperties.RotTestConfig rot = tlqcnProperties.getRotTestConfig();
-            if (rot != null) {
-                if (overrideParams.containsKey("topic")) {
-                    String prev = rot.getTopic();
-                    rot.setTopic(String.valueOf(overrideParams.get("topic")));
-                    restores.add(() -> rot.setTopic(prev));
-                }
-                if (overrideParams.containsKey("msgNum")) {
-                    try {
-                        int prev = rot.getMsgNum();
-                        rot.setMsgNum(Integer.parseInt(String.valueOf(overrideParams.get("msgNum"))));
-                        restores.add(() -> rot.setMsgNum(prev));
-                    } catch (Exception ignored) {
-                    }
-                }
-                if (overrideParams.containsKey("url")) {
-                    String prev = rot.getUrl();
-                    rot.setUrl(String.valueOf(overrideParams.get("url")));
-                    restores.add(() -> rot.setUrl(prev));
-                }
-                if (overrideParams.containsKey("tag")) {
-                    String prev = rot.getTag();
-                    rot.setTag(String.valueOf(overrideParams.get("tag")));
-                    restores.add(() -> rot.setTag(prev));
-                }
-                if (overrideParams.containsKey("consumerGroup")) {
-                    String prev = rot.getConsumerGroup();
-                    rot.setConsumerGroup(String.valueOf(overrideParams.get("consumerGroup")));
-                    restores.add(() -> rot.setConsumerGroup(prev));
-                }
-                if (overrideParams.containsKey("producerGroup")) {
-                    String prev = rot.getProducerGroup();
-                    rot.setProducerGroup(String.valueOf(overrideParams.get("producerGroup")));
-                    restores.add(() -> rot.setProducerGroup(prev));
-                }
-            }
-            rotTestService.refreshParams();
-        } else if (caseKey.startsWith("kot")) {
-            TlqcnProperties.KotTestConfig kot = tlqcnProperties.getKotTestConfig();
-            if (kot != null) {
-                if (overrideParams.containsKey("topic")) {
-                    String prev = kot.getTopic();
-                    kot.setTopic(String.valueOf(overrideParams.get("topic")));
-                    restores.add(() -> kot.setTopic(prev));
-                }
-                if (overrideParams.containsKey("msgNum")) {
-                    try {
-                        int prev = kot.getMsgNum();
-                        kot.setMsgNum(Integer.parseInt(String.valueOf(overrideParams.get("msgNum"))));
-                        restores.add(() -> kot.setMsgNum(prev));
-                    } catch (Exception ignored) {
-                    }
-                }
-                if (overrideParams.containsKey("url")) {
-                    String prev = kot.getUrl();
-                    kot.setUrl(String.valueOf(overrideParams.get("url")));
-                    restores.add(() -> kot.setUrl(prev));
-                }
-            }
-            kotTestService.refreshParams();
-        } else if (caseKey.startsWith("mot")) {
-            TlqcnProperties.MotTestConfig mot = tlqcnProperties.getMotTestConfig();
-            if (mot != null) {
-                if (overrideParams.containsKey("topic")) {
-                    String prev = mot.getTopic();
-                    mot.setTopic(String.valueOf(overrideParams.get("topic")));
-                    restores.add(() -> mot.setTopic(prev));
-                }
-                if (overrideParams.containsKey("msgNum")) {
-                    try {
-                        int prev = mot.getMsgNum();
-                        mot.setMsgNum(Integer.parseInt(String.valueOf(overrideParams.get("msgNum"))));
-                        restores.add(() -> mot.setMsgNum(prev));
-                    } catch (Exception ignored) {
-                    }
-                }
-                if (overrideParams.containsKey("url")) {
-                    String prev = mot.getUrl();
-                    mot.setUrl(String.valueOf(overrideParams.get("url")));
-                    restores.add(() -> mot.setUrl(prev));
-                }
-                if (overrideParams.containsKey("qos")) {
-                    try {
-                        int prev = mot.getQos();
-                        mot.setQos(Integer.parseInt(String.valueOf(overrideParams.get("qos"))));
-                        restores.add(() -> mot.setQos(prev));
-                    } catch (Exception ignored) {
-                    }
-                }
-            }
-            motTestService.refreshParams();
-        } else if (caseKey.startsWith("aot")) {
-            TlqcnProperties.AotTestConfig aot = tlqcnProperties.getAotTestConfig();
-            if (aot != null) {
-                if (overrideParams.containsKey("topic")) {
-                    String prev = aot.getTopic();
-                    aot.setTopic(String.valueOf(overrideParams.get("topic")));
-                    restores.add(() -> aot.setTopic(prev));
-                }
-                if (overrideParams.containsKey("virtualHost")) {
-                    String prev = aot.getVirtualHost();
-                    aot.setVirtualHost(String.valueOf(overrideParams.get("virtualHost")));
-                    restores.add(() -> aot.setVirtualHost(prev));
-                }
-                if (overrideParams.containsKey("username")) {
-                    String prev = aot.getUsername();
-                    aot.setUsername(String.valueOf(overrideParams.get("username")));
-                    restores.add(() -> aot.setUsername(prev));
-                }
-                if (overrideParams.containsKey("password")) {
-                    String prev = aot.getPassword();
-                    aot.setPassword(String.valueOf(overrideParams.get("password")));
-                    restores.add(() -> aot.setPassword(prev));
-                }
-                if (overrideParams.containsKey("exchange")) {
-                    String prev = aot.getExchangeName();
-                    aot.setExchangeName(String.valueOf(overrideParams.get("exchange")));
-                    restores.add(() -> aot.setExchangeName(prev));
-                }
-                if (overrideParams.containsKey("queue")) {
-                    String prev = aot.getQueueName();
-                    aot.setQueueName(String.valueOf(overrideParams.get("queue")));
-                    restores.add(() -> aot.setQueueName(prev));
-                }
-                if (overrideParams.containsKey("msgNum")) {
-                    try {
-                        int prev = aot.getMsgNum();
-                        aot.setMsgNum(Integer.parseInt(String.valueOf(overrideParams.get("msgNum"))));
-                        restores.add(() -> aot.setMsgNum(prev));
-                    } catch (Exception ignored) {
-                    }
-                }
-                if (overrideParams.containsKey("url")) {
-                    String prev = aot.getUrl();
-                    aot.setUrl(String.valueOf(overrideParams.get("url")));
-                    restores.add(() -> aot.setUrl(prev));
-                }
-                if (overrideParams.containsKey("routingKeys")) {
-                    String prev = aot.getRoutingKeys();
-                    aot.setRoutingKeys(String.valueOf(overrideParams.get("routingKeys")));
-                    restores.add(() -> aot.setRoutingKeys(prev));
-                } else if (overrideParams.containsKey("routingKey")) {
-                    String prev = aot.getRoutingKeys();
-                    aot.setRoutingKeys(String.valueOf(overrideParams.get("routingKey")));
-                    restores.add(() -> aot.setRoutingKeys(prev));
-                }
-            }
-            aotTestService.refreshParams();
-        } else if (caseKey.startsWith("jms")) {
-            TlqcnProperties.JmsTestConfig jms = tlqcnProperties.getJmsTestConfig();
-            if (jms != null) {
-                if (overrideParams.containsKey("topic")) {
-                    String prev = jms.getTopic();
-                    jms.setTopic(String.valueOf(overrideParams.get("topic")));
-                    restores.add(() -> jms.setTopic(prev));
-                }
-                if (overrideParams.containsKey("msgNum")) {
-                    try {
-                        int prev = jms.getMsgNum();
-                        jms.setMsgNum(Integer.parseInt(String.valueOf(overrideParams.get("msgNum"))));
-                        restores.add(() -> jms.setMsgNum(prev));
-                    } catch (Exception ignored) {
-                    }
-                }
-                if (overrideParams.containsKey("brokerServiceUrl")) {
-                    String prev = jms.getBrokerServiceUrl();
-                    jms.setBrokerServiceUrl(String.valueOf(overrideParams.get("brokerServiceUrl")));
-                    restores.add(() -> jms.setBrokerServiceUrl(prev));
-                }
-                if (overrideParams.containsKey("webServiceUrl")) {
-                    String prev = jms.getWebServiceUrl();
-                    jms.setWebServiceUrl(String.valueOf(overrideParams.get("webServiceUrl")));
-                    restores.add(() -> jms.setWebServiceUrl(prev));
-                }
-            }
-            jmsTestService.refreshParams();
-        }
-        // 原生功能（FUNCTION）与压测（PERF）用例通过 CaseParams 显式接收生效参数
-        // （FunctionTestSupport#prepare / PerfTestSupport#preparePerf），不修改共享配置，无需恢复
-        if (restores.isEmpty()) {
-            return null;
-        }
-        // 逆序恢复，保证多次覆盖同一字段时能回到最初值
-        return () -> {
-            for (int i = restores.size() - 1; i >= 0; i--) {
-                restores.get(i).run();
-            }
-            try {
-                switch (moduleOf(caseKey)) {
-                    case "rot" -> rotTestService.refreshParams();
-                    case "kot" -> kotTestService.refreshParams();
-                    case "mot" -> motTestService.refreshParams();
-                    case "aot" -> aotTestService.refreshParams();
-                    case "jms" -> jmsTestService.refreshParams();
-                    default -> { }
-                }
-            } catch (Exception ignored) {
-            }
-        };
-    }
-
-    /** 用例所属模块（分类小写），用于参数应用后刷新对应服务的运行参数 */
-    private String moduleOf(String caseKey) {
-        TestCaseMeta meta = registeredCases.get(caseKey);
-        return meta != null ? meta.getCategory().toLowerCase(Locale.ROOT) : "function";
     }
 
     /**

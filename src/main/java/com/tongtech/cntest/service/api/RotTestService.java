@@ -1,20 +1,19 @@
 package com.tongtech.cntest.service.api;
 
+import com.tongtech.cntest.runner.CaseParams;
+
+/**
+ * RocketMQ 协议用例集。每个方法对应一个 @TestCase，参数统一通过 {@link CaseParams} 显式传入。
+ */
 public interface RotTestService {
-    void startTest();
 
-    void syncSendTest();
+    void syncSendTest(CaseParams p);
 
-    void asyncSendTest();
+    void asyncSendTest(CaseParams p);
 
-    void onewaySendTest();
+    void onewaySendTest(CaseParams p);
 
-    void consumerPullTest();
+    void consumerPullTest(CaseParams p);
 
-    void consumerPushTest();
-
-    /**
-     * 刷新运行时动态配置参数
-     */
-    default void refreshParams() {}
+    void consumerPushTest(CaseParams p);
 }

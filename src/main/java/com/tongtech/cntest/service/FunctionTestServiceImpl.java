@@ -1,7 +1,7 @@
 package com.tongtech.cntest.service;
 
-import com.tongtech.tlqcn.client.MessageCryptoGm4Consumer;
-import com.tongtech.tlqcn.client.MessageCryptoGm4Producer;
+import com.tongtech.cntest.gm.MessageCryptoGm4Consumer;
+import com.tongtech.cntest.gm.MessageCryptoGm4Producer;
 import com.tongtech.tlqcn.client.admin.TlqcnAdmin;
 import com.tongtech.tlqcn.client.admin.TlqcnAdminException;
 import com.tongtech.tlqcn.client.api.*;
@@ -10,8 +10,8 @@ import com.tongtech.cntest.service.api.FunctionTestService;
 import com.tongtech.cntest.utils.PriorityUtil;
 import com.tongtech.cntest.utils.RawFileKeyReader;
 import com.tongtech.tlqcn.client.api.transaction.Transaction;
-import com.tongtech.tlqcn.client.impl.AutoClusterFailover;
 import com.tongtech.tlqcn.shade.com.google.common.collect.Lists;
+import com.tongtech.tlqcn.shade.com.tongtech.tlqcn.client.impl.AutoClusterFailover;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.Marker;

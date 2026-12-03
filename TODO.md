@@ -62,11 +62,14 @@
 1. 向 TLQ-CN 侧确认 A-2（属性过滤）、A-3（AMQP 默认交换机）；确认后决定修环境重跑还是用例降级为"仅度量"/POC 清单标注。延迟消息（A-1）为时钟不同步，测试机校时后重跑即可。
 2. 真实容灾切换验证（failoverTest 目前只验证主备各自收发，未真正让主节点下线）。
 3. 提交本轮改动（建议 `fix(cases): ...` 与 `chore(config): ...` 分两个 commit）。
+4. 环境确认：136 集群 broker 返回 "Transactions are not enabled"，transactionTest / transactionRollbackTest 在 `enableTransaction(true).build()` 阶段阻塞至看门狗熔断；需服务端开启事务或换集群复跑。
+5. backpressureTest（msgSize=32KB、60s 高压生产）在 smoke JVM 中运行约 2s 后进程直接消失（无 hs_err、stderr 为空），需单独排查是内存压力还是客户端 native 崩溃。
 
 ### P2 — 技术债
 5. ~~rot/kot/mot/aot/jms 仍走"改共享配置 + 恢复"机制~~ 已完成（2026-12-03）：五个协议用例改为 `CaseParams` 显式传参、客户端按用例创建/关闭，`applyOverrideParams` 与各 Service 的 `refreshParams/startTest` 已删除；协议用例参数列表新增 `url`（JMS 为 broker/web service url）可在界面/REST 临时覆盖。待办：RocketMQ 环境恢复后复跑 rot 五个用例确认。
 6. 国密 pem 密钥路径改绝对路径或 classpath 资源，避免受启动目录影响。
 7. 功能用例消费者创建/关闭内联，可抽 `ConsumerHarness`（可选）。
+7a. ~~function/perf 用例手写 logCaseStart/try-catch/logVerdict/logCaseEnd，逐步迁到 `CaseTemplate`~~ 已完成（2026-12-03）：function 10 个 Cases 类 28 个用例全部改为 `CaseTemplate.run(..., scope -> {...})`，用例体只保留步骤与判定，`scope.step/send/receive` 替代手工日志调用；桩用例通过 `scope.skip(reason)` 记为 SKIPPED（gmTlsTest）。perf 4 个用例改用 `PerfMetricsSupport.runPerfCase`（同一套"开始→用例体→判定→结束→异常兜底"与迟到判定守卫，横幅同时写生产/消费两份日志）。连 136 集群复跑：function 26 过 / 1 跳过（桩）/ 3 环境问题（transactionTest、transactionRollbackTest：服务端返回 "Transactions are not enabled"，`enableTransaction(true).build()` 阻塞至看门狗熔断；messageFilterTest：服务端过滤不生效）；backpressureTest 运行约 2s 后 smoke JVM 进程消失（无 hs_err、无 System.exit，待单独排查，与模板无关）。perf 4 个中 perfSyncTest / perfAsyncTest / perfS2cTest 过（各 600s），perfTxTest 与 transactionTest 同因服务端 "Transactions are not enabled" 阻塞至看门狗熔断（660s）。
 8. perfS2cTest 结果 summary "关键数据"段重复拼接，小修。
 
 ### P3

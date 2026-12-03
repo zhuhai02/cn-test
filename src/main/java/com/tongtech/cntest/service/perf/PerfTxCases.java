@@ -38,6 +38,7 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.Marker;
 import org.slf4j.MarkerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import com.tongtech.cntest.utils.CaseTemplate;
 import com.tongtech.cntest.runner.CaseParams;
 import com.tongtech.cntest.runner.annotation.TestCase;
 import org.springframework.stereotype.Component;
@@ -89,23 +90,23 @@ public class PerfTxCases extends PerfTestSupport {
         params.put("syncAck", syncAck);
 
         // 同时输出至生产与消费两份专属日志文件
-        logPerfCaseStart("POC-9.5", "性能基准压测-事务消息性能", "txPerfTest", params);
+        runPerfCase("POC-9.5", "性能基准压测-事务消息性能", "txPerfTest", params, () -> {
 
-        resetMetrics();
-        clearAndCreatePartitionedTopic(topic, topicPartitionNum);
+            resetMetrics();
+            clearAndCreatePartitionedTopic(topic, topicPartitionNum);
 
-        List<TlqcnClient> activeTxClients = new CopyOnWriteArrayList<>();
-        List<Producer<byte[]>> activeProducers = new CopyOnWriteArrayList<>();
-        List<Consumer<byte[]>> activeConsumers = new CopyOnWriteArrayList<>();
-        int totalProducerWorkers = actualProducerNum * threadsPerProducer;
-        CountDownLatch producerLatch = new CountDownLatch(totalProducerWorkers);
+            List<TlqcnClient> activeTxClients = new CopyOnWriteArrayList<>();
+            List<Producer<byte[]>> activeProducers = new CopyOnWriteArrayList<>();
+            List<Consumer<byte[]>> activeConsumers = new CopyOnWriteArrayList<>();
+            int totalProducerWorkers = actualProducerNum * threadsPerProducer;
+            CountDownLatch producerLatch = new CountDownLatch(totalProducerWorkers);
 
-        long produceStartTime = testStartTime;
-        long produceEndTime = testStartTime;
-        long consumeStartTime = testStartTime;
-        long consumeEndTime = testStartTime;
+            long produceStartTime = testStartTime;
+            long produceEndTime = testStartTime;
+            long consumeStartTime = testStartTime;
+            long consumeEndTime = testStartTime;
 
-        try {
+            try {
             logPerfStep(1, 3, "启动 " + actualProducerNum + " 个事务生产者实例(" + totalProducerWorkers + " 工作线程)...");
 
             for (int p = 0; p < actualProducerNum; p++) {
@@ -218,7 +219,7 @@ public class PerfTxCases extends PerfTestSupport {
                     closeConsumers(activeConsumers);
                 }
             }
-        } finally {
+            } finally {
             isProduceStop.set(true);
             isConsumeStop.set(true);
             logPerfStep(3, 3, "停止发送与消费，等待资源回收并汇总性能指标...");
@@ -226,43 +227,43 @@ public class PerfTxCases extends PerfTestSupport {
             closeTxClients(activeTxClients);
             closeConsumers(activeConsumers);
             stopMetricsReporter();
-        }
+            }
 
-        long totalTestDuration = System.currentTimeMillis() - testStartTime;
-        long totalProduced = produceNum.get();
-        long totalConsumed = consumerNumCount.get();
-        long sendFails = sendFailCount.get();
+            long totalTestDuration = System.currentTimeMillis() - testStartTime;
+            long totalProduced = produceNum.get();
+            long totalConsumed = consumerNumCount.get();
+            long sendFails = sendFailCount.get();
 
-        double produceDurationSec = Math.max(0.001, (produceEndTime - produceStartTime) / 1000.0);
-        double produceTps = totalProduced / produceDurationSec;
-        double produceThroughputMB = (totalProduced * (long) payloadSize) / (1024.0 * 1024.0) / produceDurationSec;
+            double produceDurationSec = Math.max(0.001, (produceEndTime - produceStartTime) / 1000.0);
+            double produceTps = totalProduced / produceDurationSec;
+            double produceThroughputMB = (totalProduced * (long) payloadSize) / (1024.0 * 1024.0) / produceDurationSec;
 
-        double consumeDurationSec = Math.max(0.001, (consumeEndTime - consumeStartTime) / 1000.0);
-        double consumeTps = totalConsumed / consumeDurationSec;
-        double consumeThroughputMB = (totalConsumed * (long) payloadSize) / (1024.0 * 1024.0) / consumeDurationSec;
+            double consumeDurationSec = Math.max(0.001, (consumeEndTime - consumeStartTime) / 1000.0);
+            double consumeTps = totalConsumed / consumeDurationSec;
+            double consumeThroughputMB = (totalConsumed * (long) payloadSize) / (1024.0 * 1024.0) / consumeDurationSec;
 
-        boolean pass = !isClientFailed.get() && (totalProduced > 0) && (sendFails == 0);
-        if (actualConsumerNum > 0) {
+            boolean pass = !isClientFailed.get() && (totalProduced > 0) && (sendFails == 0);
+            if (actualConsumerNum > 0) {
             pass = pass && (totalConsumed > 0);
-        }
+            }
 
-        String summary;
-        if (isClientFailed.get()) {
+            String summary;
+            if (isClientFailed.get()) {
             summary = String.format("性能压测因客户端异常提前终止: 总生产=%d条, 发送失败=%d条, 总消费=%d条",
                     totalProduced, sendFails, totalConsumed);
-        } else {
+            } else {
             summary = String.format("事务消息性能压测完成: 总提交=%d条, 发送失败=%d条, 总消费=%d条, 生产均值TPS=%.1f msg/s, 生产吞吐量=%.2f MB/s",
                     totalProduced, sendFails, totalConsumed, produceTps, produceThroughputMB);
             if (actualConsumerNum > 0) {
                 summary += String.format(", 消费均值TPS=%.1f msg/s, 消费吞吐量=%.2f MB/s", consumeTps, consumeThroughputMB);
             }
-        }
-        String detail = String.format("实测生产时长=%.1fs, 实测消费时长=%.1fs, 生产者=%d(线程/实例=%d), 消费者=%d, 单包大小=%dB, 分区数=%d",
+            }
+            String detail = String.format("实测生产时长=%.1fs, 实测消费时长=%.1fs, 生产者=%d(线程/实例=%d), 消费者=%d, 单包大小=%dB, 分区数=%d",
                 produceDurationSec, consumeDurationSec, actualProducerNum, threadsPerProducer, actualConsumerNum,
                 payloadSize, topicPartitionNum);
 
-        logPerfVerdict("POC-9.5", "性能基准压测-事务消息性能", pass, summary, detail);
-        logPerfCaseEnd("POC-9.5", "性能基准压测-事务消息性能", pass, totalTestDuration);
+            return CaseTemplate.Verdict.of(pass, summary, detail);
+        });
     }
 
     private void runTxWorker(TlqcnClient txClient, Producer<byte[]> producer, int msgSize, CountDownLatch latch) {

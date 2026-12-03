@@ -6,6 +6,7 @@ import com.tongtech.cntest.runner.annotation.Param;
 import com.tongtech.cntest.runner.annotation.TestCase;
 import com.tongtech.cntest.utils.PriorityUtil;
 import com.tongtech.cntest.utils.RawFileKeyReader;
+import com.tongtech.cntest.utils.CaseTemplate;
 import com.tongtech.cntest.utils.TestLogHelper;
 import com.tongtech.tlqcn.client.MessageCryptoGm4Consumer;
 import com.tongtech.tlqcn.client.MessageCryptoGm4Producer;
@@ -55,7 +56,6 @@ public class TtlDelayCases extends FunctionTestSupport {
         @Param(key = "ttlSec", value = "10") })
     public void messageTtlTest(CaseParams p) {
         prepare(p);
-        long start = System.currentTimeMillis();
         String baseTopic = getParamString("topic", topic);
         String ttlTopic = (baseTopic != null && !baseTopic.isBlank() ? baseTopic : "testTopic7")
                 + (baseTopic != null && baseTopic.endsWith("_ttl") ? "" : "_ttl");
@@ -66,98 +66,94 @@ public class TtlDelayCases extends FunctionTestSupport {
         params.put("topic", ttlTopic);
         params.put("subscription", subName);
         params.put("ttlSec", currentTtlSec);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-5.7", "消息生命周期-TTL生存时间", "messageTtlTest", params);
+        CaseTemplate.run(log, FUNCTION_TEST, "POC-5.7", "消息生命周期-TTL生存时间", "messageTtlTest", params, scope -> {
 
-        Producer<String> producer = null;
-        Consumer<String> consumer = null;
-        try {
-            // 步骤 1：创建主题并在发送前建立订阅游标
-            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 4, "创建主题并建立持久订阅游标 <" + subName + ">...");
-            clearAndCreateTopic(ttlTopic);
+            Producer<String> producer = null;
+            Consumer<String> consumer = null;
             try {
-                tlqcnAdmin.topics().createSubscription(ttlTopic, subName, MessageId.earliest);
-                log.info(FUNCTION_TEST, "通过 Admin API 成功为 Topic<{}> 创建订阅<{}>", ttlTopic, subName);
-            } catch (Exception e) {
-                log.warn(FUNCTION_TEST, "Admin API 创建订阅提示: {}，使用客户端建立初始订阅游标", e.getMessage());
-                Consumer<String> initConsumer = tlqcnClient.newConsumer(Schema.STRING)
+                // 步骤 1：创建主题并在发送前建立订阅游标
+                scope.step(1, 4, "创建主题并建立持久订阅游标 <" + subName + ">...");
+                clearAndCreateTopic(ttlTopic);
+                try {
+                    tlqcnAdmin.topics().createSubscription(ttlTopic, subName, MessageId.earliest);
+                    log.info(FUNCTION_TEST, "通过 Admin API 成功为 Topic<{}> 创建订阅<{}>", ttlTopic, subName);
+                } catch (Exception e) {
+                    log.warn(FUNCTION_TEST, "Admin API 创建订阅提示: {}，使用客户端建立初始订阅游标", e.getMessage());
+                    Consumer<String> initConsumer = tlqcnClient.newConsumer(Schema.STRING)
+                            .topic(ttlTopic)
+                            .subscriptionName(subName)
+                            .subscriptionType(SubscriptionType.Exclusive)
+                            .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                            .subscribe();
+                    initConsumer.close();
+                    log.info(FUNCTION_TEST, "客户端成功建立并安全关闭初始订阅<{}>游标", subName);
+                }
+
+                // 步骤 2：设置 setMessageTTL
+                scope.step(2, 4,
+                        "设置 Topic 消息生存时间策略 (setMessageTTL=" + currentTtlSec + "秒)...");
+                try {
+                    tlqcnAdmin.topicPolicies().setMessageTTL(ttlTopic, currentTtlSec);
+                    Integer realTTL = tlqcnAdmin.topicPolicies().getMessageTTL(ttlTopic, true);
+                    log.info(FUNCTION_TEST, "成功设置 Topic<{}> setMessageTTL={}s (策略确认TTL: {}s)", ttlTopic, currentTtlSec,
+                            realTTL);
+                } catch (Exception e) {
+                    log.warn(FUNCTION_TEST, "Broker TTL Admin 策略提示: {}", e.getMessage());
+                }
+
+                // 步骤 3：发送消息并休眠等待足够时间
+                int waitSeconds = currentTtlSec + 5;
+                scope.step(3, 4, "发送消息并休眠等待 " + waitSeconds + " 秒超过 TTL 生存期...");
+                producer = createProducer(ttlTopic, Schema.STRING);
+                String ttlContent = "ttl-message-will-expire-" + System.currentTimeMillis();
+                MessageId sendId = producer.send(ttlContent);
+                scope.send(1, 1, sendId, ttlContent, "已配置TTL=" + currentTtlSec + "s，进入淘汰等待");
+                producer.flush();
+                TestLogHelper.safeClose(producer, "TtlProducer", log, FUNCTION_TEST);
+                producer = null;
+
+                log.info(FUNCTION_TEST, "已发送消息<{}>，开始休眠等待 {} 秒以保证达到生存期限制...", sendId, waitSeconds);
+                Thread.sleep(waitSeconds * 1000L);
+                try {
+                    // 主动触发一次订阅过期扫描，确保 Broker 标记淘汰超期消息
+                    // (System.currentTimeMillis() - publishTime) / 1000 > currentTtlSec 的消息
+                    tlqcnAdmin.topics().expireMessages(ttlTopic, subName, currentTtlSec);
+                } catch (Exception ignored) {
+                }
+
+                // 步骤 4：以相同订阅名称启动消费者，校验是否还可以消费到消息
+                scope.step(4, 4, "以相同订阅名称 <" + subName + "> 启动消费者，校验是否还能消费到消息...");
+                consumer = tlqcnClient.newConsumer(Schema.STRING)
                         .topic(ttlTopic)
                         .subscriptionName(subName)
                         .subscriptionType(SubscriptionType.Exclusive)
                         .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                         .subscribe();
-                initConsumer.close();
-                log.info(FUNCTION_TEST, "客户端成功建立并安全关闭初始订阅<{}>游标", subName);
-            }
 
-            // 步骤 2：设置 setMessageTTL
-            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 4,
-                    "设置 Topic 消息生存时间策略 (setMessageTTL=" + currentTtlSec + "秒)...");
-            try {
-                tlqcnAdmin.topicPolicies().setMessageTTL(ttlTopic, currentTtlSec);
-                Integer realTTL = tlqcnAdmin.topicPolicies().getMessageTTL(ttlTopic, true);
-                log.info(FUNCTION_TEST, "成功设置 Topic<{}> setMessageTTL={}s (策略确认TTL: {}s)", ttlTopic, currentTtlSec,
-                        realTTL);
-            } catch (Exception e) {
-                log.warn(FUNCTION_TEST, "Broker TTL Admin 策略提示: {}", e.getMessage());
-            }
-
-            // 步骤 3：发送消息并休眠等待足够时间
-            int waitSeconds = currentTtlSec + 5;
-            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 4, "发送消息并休眠等待 " + waitSeconds + " 秒超过 TTL 生存期...");
-            producer = createProducer(ttlTopic, Schema.STRING);
-            String ttlContent = "ttl-message-will-expire-" + System.currentTimeMillis();
-            MessageId sendId = producer.send(ttlContent);
-            TestLogHelper.logSend(log, FUNCTION_TEST, 1, 1, sendId, ttlContent, "已配置TTL=" + currentTtlSec + "s，进入淘汰等待");
-            producer.flush();
-            TestLogHelper.safeClose(producer, "TtlProducer", log, FUNCTION_TEST);
-            producer = null;
-
-            log.info(FUNCTION_TEST, "已发送消息<{}>，开始休眠等待 {} 秒以保证达到生存期限制...", sendId, waitSeconds);
-            Thread.sleep(waitSeconds * 1000L);
-            try {
-                // 主动触发一次订阅过期扫描，确保 Broker 标记淘汰超期消息
-                // (System.currentTimeMillis() - publishTime) / 1000 > currentTtlSec 的消息
-                tlqcnAdmin.topics().expireMessages(ttlTopic, subName, currentTtlSec);
-            } catch (Exception ignored) {
-            }
-
-            // 步骤 4：以相同订阅名称启动消费者，校验是否还可以消费到消息
-            TestLogHelper.logStep(log, FUNCTION_TEST, 4, 4, "以相同订阅名称 <" + subName + "> 启动消费者，校验是否还能消费到消息...");
-            consumer = tlqcnClient.newConsumer(Schema.STRING)
-                    .topic(ttlTopic)
-                    .subscriptionName(subName)
-                    .subscriptionType(SubscriptionType.Exclusive)
-                    .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
-                    .subscribe();
-
-            Message<String> expiredMsg = consumer.receive(3, TimeUnit.SECONDS);
-            boolean pass = (expiredMsg == null);
-            if (expiredMsg != null) {
-                TestLogHelper.logReceive(log, FUNCTION_TEST, 1, 1, subName,
-                        expiredMsg.getMessageId(), expiredMsg.getValue(), "【异常】消息超过TTL仍被消费到");
-                try {
-                    consumer.acknowledge(expiredMsg);
-                } catch (Exception ignored) {
+                Message<String> expiredMsg = consumer.receive(3, TimeUnit.SECONDS);
+                boolean pass = (expiredMsg == null);
+                if (expiredMsg != null) {
+                    scope.receive(1, 1, subName,
+                            expiredMsg.getMessageId(), expiredMsg.getValue(), "【异常】消息超过TTL仍被消费到");
+                    try {
+                        consumer.acknowledge(expiredMsg);
+                    } catch (Exception ignored) {
+                    }
                 }
+
+                long duration = scope.elapsedMs();
+                String summary = (expiredMsg == null)
+                        ? String.format("消息TTL验证通过: 消息在超过生存期(%d秒)后已被 Broker 自动淘汰，以相同订阅<%s>未消费到任何消息", currentTtlSec, subName)
+                        : String.format("消息TTL验证异常: 超过 TTL(%d秒)后使用相同订阅<%s>仍消费到消息: %s", currentTtlSec, subName,
+                                expiredMsg != null ? expiredMsg.getValue() : "null");
+
+                return scope.verdict(pass, summary,
+                        "耗时: " + duration + "ms");
+            } finally {
+                TestLogHelper.safeClose(consumer, "TtlConsumer", log, FUNCTION_TEST);
+                TestLogHelper.safeClose(producer, "TtlProducer", log, FUNCTION_TEST);
             }
-
-            long duration = System.currentTimeMillis() - start;
-            String summary = (expiredMsg == null)
-                    ? String.format("消息TTL验证通过: 消息在超过生存期(%d秒)后已被 Broker 自动淘汰，以相同订阅<%s>未消费到任何消息", currentTtlSec, subName)
-                    : String.format("消息TTL验证异常: 超过 TTL(%d秒)后使用相同订阅<%s>仍消费到消息: %s", currentTtlSec, subName,
-                            expiredMsg != null ? expiredMsg.getValue() : "null");
-
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.7", "消息生命周期-TTL生存时间", pass, summary,
-                    "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-5.7", "消息生命周期-TTL生存时间", pass, duration);
-        } catch (Exception e) {
-            log.error(FUNCTION_TEST, "消息TTL测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.7", "消息生命周期-TTL生存时间", false,
-                    "执行异常: " + e.getMessage(), null);
-        } finally {
-            TestLogHelper.safeClose(consumer, "TtlConsumer", log, FUNCTION_TEST);
-            TestLogHelper.safeClose(producer, "TtlProducer", log, FUNCTION_TEST);
-        }
+        });
     }
 
     // ====================================================================================
@@ -170,67 +166,58 @@ public class TtlDelayCases extends FunctionTestSupport {
         @Param(key = "delaySec", value = "5") })
     public void delayMessageTest(CaseParams p) {
         prepare(p);
-        long start = System.currentTimeMillis();
         long delaySec = getParamLong("delaySec", 5L);
         String baseTopic = getParamString("topic", topic);
         String delayTopic = baseTopic + (baseTopic.endsWith("_delay") ? "" : "_delay");
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("topic", delayTopic);
         params.put("delaySec", delaySec);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.1", "延迟消息-单档延迟", "delayMessageTest", params);
+        CaseTemplate.run(log, FUNCTION_TEST, "POC-3.1", "延迟消息-单档延迟", "delayMessageTest", params, scope -> {
 
-        clearAndCreateTopic(delayTopic);
-        Producer<String> producer = null;
-        Consumer<String> consumer = null;
-        try {
-            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "启动消费者并订阅...");
-            consumer = tlqcnClient.newConsumer(Schema.STRING)
-                    .topic(delayTopic)
-                    .consumerName("delay_consumer")
-                    .subscriptionName("delay_sub")
-                    .subscriptionType(SubscriptionType.Shared)
-                    .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
-                    .subscribe();
+            clearAndCreateTopic(delayTopic);
+            Producer<String> producer = null;
+            Consumer<String> consumer = null;
+            try {
+                scope.step(1, 3, "启动消费者并订阅...");
+                consumer = tlqcnClient.newConsumer(Schema.STRING)
+                        .topic(delayTopic)
+                        .consumerName("delay_consumer")
+                        .subscriptionName("delay_sub")
+                        .subscriptionType(SubscriptionType.Shared)
+                        .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                        .subscribe();
 
-            producer = createDelayProducer(delayTopic, Schema.STRING);
-            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "发送设定延迟 " + delaySec + " 秒的单档消息...");
-            long sendTime = System.currentTimeMillis();
-            String delayPayload = "延时消息内容";
-            MessageId sendId = producer.newMessage()
-                    .deliverAfter(delaySec, TimeUnit.SECONDS)
-                    .value(delayPayload)
-                    .send();
-            TestLogHelper.logSend(log, FUNCTION_TEST, 1, 1, sendId, delayPayload, "设定延时 " + delaySec + "s");
+                producer = createDelayProducer(delayTopic, Schema.STRING);
+                scope.step(2, 3, "发送设定延迟 " + delaySec + " 秒的单档消息...");
+                long sendTime = System.currentTimeMillis();
+                String delayPayload = "延时消息内容";
+                MessageId sendId = producer.newMessage()
+                        .deliverAfter(delaySec, TimeUnit.SECONDS)
+                        .value(delayPayload)
+                        .send();
+                scope.send(1, 1, sendId, delayPayload, "设定延时 " + delaySec + "s");
 
-            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "消费端等待投递并精确核验延迟时间误差...");
-            Message<String> msg = consumer.receive((int) (delaySec + 8), TimeUnit.SECONDS);
+                scope.step(3, 3, "消费端等待投递并精确核验延迟时间误差...");
+                Message<String> msg = consumer.receive((int) (delaySec + 8), TimeUnit.SECONDS);
 
-            long duration = System.currentTimeMillis() - start;
-            if (msg != null) {
-                consumer.acknowledge(msg);
-                double actualDelay = (System.currentTimeMillis() - sendTime) / 1000.0;
-                double diff = Math.abs(actualDelay - delaySec);
-                TestLogHelper.logReceive(log, FUNCTION_TEST, 1, 1, "delay_consumer",
-                        msg.getMessageId(), msg.getValue(), String.format("实际耗时=%.2fs, 误差=%.2fs", actualDelay, diff));
-                boolean pass = diff < 2.0;
-                String summary = String.format("单档延迟验证%s: 设定延迟=%.1fs, 实际耗时=%.2fs, 误差=%.2fs",
-                        pass ? "通过" : "未达预期", (double) delaySec, actualDelay, diff);
-                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.1", "延迟消息-单档延迟", pass, summary,
-                        "耗时: " + duration + "ms");
-                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.1", "延迟消息-单档延迟", pass, duration);
-            } else {
-                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.1", "延迟消息-单档延迟", false,
-                        "超时未接收到延迟消息", "耗时: " + duration + "ms");
-                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.1", "延迟消息-单档延迟", false, duration);
+                long duration = scope.elapsedMs();
+                if (msg != null) {
+                    consumer.acknowledge(msg);
+                    double actualDelay = (System.currentTimeMillis() - sendTime) / 1000.0;
+                    double diff = Math.abs(actualDelay - delaySec);
+                    scope.receive(1, 1, "delay_consumer",
+                            msg.getMessageId(), msg.getValue(), String.format("实际耗时=%.2fs, 误差=%.2fs", actualDelay, diff));
+                    boolean pass = diff < 2.0;
+                    String summary = String.format("单档延迟验证%s: 设定延迟=%.1fs, 实际耗时=%.2fs, 误差=%.2fs",
+                            pass ? "通过" : "未达预期", (double) delaySec, actualDelay, diff);
+                    return scope.verdict(pass, summary, "耗时: " + duration + "ms");
+                }
+                return scope.fail("超时未接收到延迟消息", "耗时: " + duration + "ms");
+            } finally {
+                TestLogHelper.safeClose(consumer, "DelayConsumer", log, FUNCTION_TEST);
+                TestLogHelper.safeClose(producer, "DelayProducer", log, FUNCTION_TEST);
             }
-        } catch (Exception e) {
-            log.error(FUNCTION_TEST, "延迟消息测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.1", "延迟消息-单档延迟", false,
-                    "执行异常: " + e.getMessage(), null);
-        } finally {
-            TestLogHelper.safeClose(consumer, "DelayConsumer", log, FUNCTION_TEST);
-            TestLogHelper.safeClose(producer, "DelayProducer", log, FUNCTION_TEST);
-        }
+        });
     }
 
     /** 从多延迟用例的消息体 "delay-{level}s-num-{i}" 解析延迟档位（秒），解析失败返回 -1 */
@@ -253,7 +240,6 @@ public class TtlDelayCases extends FunctionTestSupport {
         @Param(key = "countPerLevel", value = "2") })
     public void multiDelayConcurrentTest(CaseParams p) {
         prepare(p);
-        long start = System.currentTimeMillis();
         String baseTopic = getParamString("topic", topic);
         String multiDelayTopic = baseTopic + (baseTopic.endsWith("_multi_delay") ? "" : "_multi_delay");
         String delaysStr = getParamString("delays", "3,6,9");
@@ -286,92 +272,89 @@ public class TtlDelayCases extends FunctionTestSupport {
         params.put("delays", Arrays.toString(delayLevelsSec));
         params.put("countPerLevel", countPerLevel);
         params.put("totalExpected", totalExpected);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.2", "延迟消息-多延迟并发", "multiDelayConcurrentTest", params);
+        final int[] delayLevels = delayLevelsSec;
+        CaseTemplate.run(log, FUNCTION_TEST, "POC-3.2", "延迟消息-多延迟并发", "multiDelayConcurrentTest", params, scope -> {
 
-        clearAndCreateTopic(multiDelayTopic);
-        Producer<String> producer = null;
-        Consumer<String> consumer = null;
-        try {
-            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "启动消费者...");
-            consumer = tlqcnClient.newConsumer(Schema.STRING)
-                    .topic(multiDelayTopic)
-                    .consumerName("multi_delay_consumer")
-                    .subscriptionName("multi_delay_sub")
-                    .subscriptionType(SubscriptionType.Shared)
-                    .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
-                    .subscribe();
+            clearAndCreateTopic(multiDelayTopic);
+            Producer<String> producer = null;
+            Consumer<String> consumer = null;
+            try {
+                scope.step(1, 3, "启动消费者...");
+                consumer = tlqcnClient.newConsumer(Schema.STRING)
+                        .topic(multiDelayTopic)
+                        .consumerName("multi_delay_consumer")
+                        .subscriptionName("multi_delay_sub")
+                        .subscriptionType(SubscriptionType.Shared)
+                        .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                        .subscribe();
 
-            producer = createDelayProducer(multiDelayTopic, Schema.STRING);
-            long baseTime = System.currentTimeMillis();
-            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "并发发送多档延迟消息: " + Arrays.toString(delayLevelsSec) + "s...");
+                producer = createDelayProducer(multiDelayTopic, Schema.STRING);
+                long baseTime = System.currentTimeMillis();
+                scope.step(2, 3, "并发发送多档延迟消息: " + Arrays.toString(delayLevels) + "s...");
 
-            int sentCount = 0;
-            for (int delay : delayLevelsSec) {
-                for (int i = 0; i < countPerLevel; i++) {
-                    sentCount++;
-                    String payload = "delay-" + delay + "s-num-" + i;
-                    MessageId mid = producer.newMessage().deliverAfter(delay, TimeUnit.SECONDS).value(payload).send();
-                    TestLogHelper.logSend(log, FUNCTION_TEST, sentCount, totalExpected, mid, payload,
-                            "延时级别 " + delay + "s");
+                int sentCount = 0;
+                for (int delay : delayLevels) {
+                    for (int i = 0; i < countPerLevel; i++) {
+                        sentCount++;
+                        String payload = "delay-" + delay + "s-num-" + i;
+                        MessageId mid = producer.newMessage().deliverAfter(delay, TimeUnit.SECONDS).value(payload).send();
+                        scope.send(sentCount, totalExpected, mid, payload,
+                                "延时级别 " + delay + "s");
+                    }
                 }
-            }
 
-            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "按时序拉取并核验多档到货先后保序性...");
-            List<String> receivedPayloads = new ArrayList<>();
-            List<Double> actualDelays = new ArrayList<>();
-            List<Integer> expectedLevels = new ArrayList<>();
+                scope.step(3, 3, "按时序拉取并核验多档到货先后保序性...");
+                List<String> receivedPayloads = new ArrayList<>();
+                List<Double> actualDelays = new ArrayList<>();
+                List<Integer> expectedLevels = new ArrayList<>();
 
-            long deadline = baseTime + (delayLevelsSec[delayLevelsSec.length - 1] + 10) * 1000L;
-            while (receivedPayloads.size() < totalExpected && System.currentTimeMillis() < deadline) {
-                Message<String> msg = consumer.receive(5, TimeUnit.SECONDS);
-                if (msg != null) {
-                    double delaySec = (System.currentTimeMillis() - baseTime) / 1000.0;
-                    consumer.acknowledge(msg);
-                    receivedPayloads.add(msg.getValue());
-                    actualDelays.add(delaySec);
-                    expectedLevels.add(parseDelayLevel(msg.getValue()));
-                    TestLogHelper.logReceive(log, FUNCTION_TEST, receivedPayloads.size(), totalExpected,
-                            "multi_delay_consumer",
-                            msg.getMessageId(), msg.getValue(), String.format("距发射耗时: %.2fs", delaySec));
+                long deadline = baseTime + (delayLevels[delayLevels.length - 1] + 10) * 1000L;
+                while (receivedPayloads.size() < totalExpected && System.currentTimeMillis() < deadline) {
+                    Message<String> msg = consumer.receive(5, TimeUnit.SECONDS);
+                    if (msg != null) {
+                        double delaySec = (System.currentTimeMillis() - baseTime) / 1000.0;
+                        consumer.acknowledge(msg);
+                        receivedPayloads.add(msg.getValue());
+                        actualDelays.add(delaySec);
+                        expectedLevels.add(parseDelayLevel(msg.getValue()));
+                        scope.receive(receivedPayloads.size(), totalExpected,
+                                "multi_delay_consumer",
+                                msg.getMessageId(), msg.getValue(), String.format("距发射耗时: %.2fs", delaySec));
+                    }
                 }
-            }
 
-            boolean countMatch = (receivedPayloads.size() == totalExpected);
-            boolean timingCorrect = true;
-            // 每条消息不得早于其延迟档位到达（允许 1.5s 时钟/调度容差），否则说明服务端未按档位延迟投递
-            for (int i = 0; i < actualDelays.size(); i++) {
-                int level = expectedLevels.get(i);
-                if (level > 0 && actualDelays.get(i) < level - 1.5) {
-                    timingCorrect = false;
-                    log.error(FUNCTION_TEST, "延迟消息提前投递: 第{}条<{}> 设定延迟{}s, 实际到达耗时{}s",
-                            i + 1, receivedPayloads.get(i), level, actualDelays.get(i));
+                boolean countMatch = (receivedPayloads.size() == totalExpected);
+                boolean timingCorrect = true;
+                // 每条消息不得早于其延迟档位到达（允许 1.5s 时钟/调度容差），否则说明服务端未按档位延迟投递
+                for (int i = 0; i < actualDelays.size(); i++) {
+                    int level = expectedLevels.get(i);
+                    if (level > 0 && actualDelays.get(i) < level - 1.5) {
+                        timingCorrect = false;
+                        log.error(FUNCTION_TEST, "延迟消息提前投递: 第{}条<{}> 设定延迟{}s, 实际到达耗时{}s",
+                                i + 1, receivedPayloads.get(i), level, actualDelays.get(i));
+                    }
                 }
-            }
-            // 多档并发时按档位升序到达：后一条不得明显早于前一条
-            for (int i = 1; i < actualDelays.size(); i++) {
-                if (actualDelays.get(i) < actualDelays.get(i - 1) - 1.5) {
-                    timingCorrect = false;
-                    log.error(FUNCTION_TEST, "多延迟时序倒置: 第{}条耗时{}s < 前一条{}s", i, actualDelays.get(i),
-                            actualDelays.get(i - 1));
+                // 多档并发时按档位升序到达：后一条不得明显早于前一条
+                for (int i = 1; i < actualDelays.size(); i++) {
+                    if (actualDelays.get(i) < actualDelays.get(i - 1) - 1.5) {
+                        timingCorrect = false;
+                        log.error(FUNCTION_TEST, "多延迟时序倒置: 第{}条耗时{}s < 前一条{}s", i, actualDelays.get(i),
+                                actualDelays.get(i - 1));
+                    }
                 }
+
+                long duration = scope.elapsedMs();
+                boolean pass = countMatch && timingCorrect;
+                String summary = String.format("多延迟并发验证%s: 期望接收=%d, 实际接收=%d, 按档位准时到达=%s",
+                        pass ? "通过" : "未达预期", totalExpected, receivedPayloads.size(), timingCorrect);
+
+                return scope.verdict(pass, summary,
+                        "耗时: " + duration + "ms");
+            } finally {
+                TestLogHelper.safeClose(consumer, "MultiDelayConsumer", log, FUNCTION_TEST);
+                TestLogHelper.safeClose(producer, "MultiDelayProducer", log, FUNCTION_TEST);
             }
-
-            long duration = System.currentTimeMillis() - start;
-            boolean pass = countMatch && timingCorrect;
-            String summary = String.format("多延迟并发验证%s: 期望接收=%d, 实际接收=%d, 按档位准时到达=%s",
-                    pass ? "通过" : "未达预期", totalExpected, receivedPayloads.size(), timingCorrect);
-
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.2", "延迟消息-多延迟并发", pass, summary,
-                    "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.2", "延迟消息-多延迟并发", pass, duration);
-        } catch (Exception e) {
-            log.error(FUNCTION_TEST, "多延迟并发测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.2", "延迟消息-多延迟并发", false,
-                    "执行异常: " + e.getMessage(), null);
-        } finally {
-            TestLogHelper.safeClose(consumer, "MultiDelayConsumer", log, FUNCTION_TEST);
-            TestLogHelper.safeClose(producer, "MultiDelayProducer", log, FUNCTION_TEST);
-        }
+        });
     }
 
     // ====================================================================================
@@ -384,20 +367,19 @@ public class TtlDelayCases extends FunctionTestSupport {
         @Param(key = "scheduleDelaySec", value = "5") })
     public void scheduledMessageTest(CaseParams p) {
         prepare(p);
-        long start = System.currentTimeMillis();
         int scheduleDelaySec = getParamInt("scheduleDelaySec", 5);
         String baseTopic = getParamString("topic", topic);
         String scheduledTopic = baseTopic + (baseTopic.endsWith("_scheduled") ? "" : "_scheduled");
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("topic", scheduledTopic);
         params.put("scheduleDelaySec", scheduleDelaySec);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-8.6", "定时消息-绝对时间投递", "scheduledMessageTest", params);
+        CaseTemplate.run(log, FUNCTION_TEST, "POC-8.6", "定时消息-绝对时间投递", "scheduledMessageTest", params, scope -> {
 
-        clearAndCreateTopic(scheduledTopic);
-        Producer<String> producer = null;
-        Consumer<String> consumer = null;
-        try {
-            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "启动消费者...");
+            clearAndCreateTopic(scheduledTopic);
+            Producer<String> producer = null;
+            Consumer<String> consumer = null;
+            try {
+            scope.step(1, 3, "启动消费者...");
             consumer = tlqcnClient.newConsumer(Schema.STRING)
                     .topic(scheduledTopic)
                     .consumerName("scheduled_consumer")
@@ -410,44 +392,35 @@ public class TtlDelayCases extends FunctionTestSupport {
             LocalDateTime targetTime = LocalDateTime.now().plusSeconds(scheduleDelaySec);
             long targetTimestamp = targetTime.atZone(ZoneId.of("Asia/Shanghai")).toInstant().toEpochMilli();
 
-            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "发送 deliverAt 定时消息，目标触发时间: " + targetTime + "...");
+            scope.step(2, 3, "发送 deliverAt 定时消息，目标触发时间: " + targetTime + "...");
             String schedPayload = "绝对定时消息";
             MessageId sendId = producer.newMessage()
                     .deliverAt(targetTimestamp)
                     .value(schedPayload)
                     .send();
-            TestLogHelper.logSend(log, FUNCTION_TEST, 1, 1, sendId, schedPayload, "目标触发时间=" + targetTime);
+            scope.send(1, 1, sendId, schedPayload, "目标触发时间=" + targetTime);
 
-            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "消费端拉取并核验绝对触发时间点...");
+            scope.step(3, 3, "消费端拉取并核验绝对触发时间点...");
             Message<String> msg = consumer.receive(scheduleDelaySec + 6, TimeUnit.SECONDS);
 
-            long duration = System.currentTimeMillis() - start;
+            long duration = scope.elapsedMs();
             if (msg != null) {
                 consumer.acknowledge(msg);
                 long recvTime = System.currentTimeMillis();
                 double errorSec = Math.abs(recvTime - targetTimestamp) / 1000.0;
-                TestLogHelper.logReceive(log, FUNCTION_TEST, 1, 1, "scheduled_consumer",
+                scope.receive(1, 1, "scheduled_consumer",
                         msg.getMessageId(), msg.getValue(),
                         String.format("绝对时间误差=%.2fs, 接收时间=%s", errorSec, LocalDateTime.now()));
                 boolean pass = errorSec < 2.0;
                 String summary = String.format("定时消息验证%s: 目标时间=%s, 接收时间=%s, 绝对时间误差=%.2fs",
                         pass ? "通过" : "未达预期", targetTime, LocalDateTime.now(), errorSec);
-
-                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-8.6", "定时消息-绝对时间投递", pass, summary,
-                        "耗时: " + duration + "ms");
-                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-8.6", "定时消息-绝对时间投递", pass, duration);
-            } else {
-                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-8.6", "定时消息-绝对时间投递", false,
-                        "超时未接收到定时消息", "耗时: " + duration + "ms");
-                TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-8.6", "定时消息-绝对时间投递", false, duration);
+                return scope.verdict(pass, summary, "耗时: " + duration + "ms");
             }
-        } catch (Exception e) {
-            log.error(FUNCTION_TEST, "定时消息测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-8.6", "定时消息-绝对时间投递", false,
-                    "执行异常: " + e.getMessage(), null);
+            return scope.fail("超时未接收到定时消息", "耗时: " + duration + "ms");
         } finally {
             TestLogHelper.safeClose(consumer, "ScheduledConsumer", log, FUNCTION_TEST);
             TestLogHelper.safeClose(producer, "ScheduledProducer", log, FUNCTION_TEST);
         }
+        });
     }
 }

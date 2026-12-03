@@ -5,7 +5,7 @@ import com.tongtech.cntest.runner.annotation.CaseCategory;
 import com.tongtech.cntest.runner.annotation.Param;
 import com.tongtech.cntest.runner.annotation.TestCase;
 import com.tongtech.cntest.service.api.MotTestService;
-import com.tongtech.cntest.utils.TestLogHelper;
+import com.tongtech.cntest.utils.CaseTemplate;
 import org.eclipse.paho.client.mqttv3.IMqttMessageListener;
 import org.eclipse.paho.client.mqttv3.MqttClient;
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
@@ -72,73 +72,64 @@ public class MotTestServiceImpl implements MotTestService {
         String topic = p.getString("topic", "");
         int msgNum = p.getInt("msgNum", 0);
         int qos = p.getInt("qos", 1);
-        long start = System.currentTimeMillis();
         String batchTag = "mot_" + UUID.randomUUID().toString().substring(0, 8);
         String subClientId = "sub-" + batchTag;
         String pubClientId = "pub-" + batchTag;
         Map<String, Object> params = new LinkedHashMap<>(p.asMap());
         params.put("batchTag", batchTag);
-        TestLogHelper.logCaseStart(log, PROTOCOL_TEST, "MOT-1", "MQTT协议-独立双客户端发布与订阅", "simpleTest", params);
 
-        MqttClient subClient = null;
-        MqttClient pubClient = null;
-        AtomicInteger recvCount = new AtomicInteger(0);
-        CountDownLatch latch = new CountDownLatch(msgNum);
+        CaseTemplate.run(log, PROTOCOL_TEST, "MOT-1", "MQTT协议-独立双客户端发布与订阅", "simpleTest", params, scope -> {
+            MqttClient subClient = null;
+            MqttClient pubClient = null;
+            AtomicInteger recvCount = new AtomicInteger(0);
+            CountDownLatch latch = new CountDownLatch(msgNum);
+            try {
+                scope.step(1, 3, "建立独立订阅客户端 <" + subClientId + "> 并订阅 Topic(QoS=" + qos + ")...");
+                subClient = connect(url, subClientId);
+                IMqttMessageListener listener = (t, message) -> {
+                    String payload = new String(message.getPayload(), StandardCharsets.UTF_8);
+                    if (payload.contains(batchTag)) {
+                        int c = recvCount.incrementAndGet();
+                        scope.receive(c, msgNum, "MqttSubscriber", message.getId() > 0 ? message.getId() : c, payload,
+                                "topic=" + t + ", qos=" + message.getQos());
+                        latch.countDown();
+                    } else {
+                        log.debug(PROTOCOL_TEST, "跳过非本批次MQTT消息: {}", payload);
+                    }
+                };
+                subClient.subscribe(topic, qos, listener);
 
-        try {
-            TestLogHelper.logStep(log, PROTOCOL_TEST, 1, 3, "建立独立订阅客户端 <" + subClientId + "> 并订阅 Topic(QoS=" + qos + ")...");
-            subClient = connect(url, subClientId);
-            IMqttMessageListener listener = (t, message) -> {
-                String payload = new String(message.getPayload(), StandardCharsets.UTF_8);
-                if (payload.contains(batchTag)) {
-                    int c = recvCount.incrementAndGet();
-                    TestLogHelper.logReceive(log, PROTOCOL_TEST, c, msgNum, "MqttSubscriber",
-                            message.getId() > 0 ? message.getId() : c, payload, "topic=" + t + ", qos=" + message.getQos());
-                    latch.countDown();
-                } else {
-                    log.debug(PROTOCOL_TEST, "跳过非本批次MQTT消息: {}", payload);
+                scope.step(2, 3, "建立独立发布客户端 <" + pubClientId + "> 并发送 " + msgNum + " 条 QoS=" + qos + " 消息...");
+                pubClient = connect(url, pubClientId);
+                for (int i = 0; i < msgNum; i++) {
+                    String msg = String.format("MQTT协议跨客户端消息[%s],num:%d,time:%d", batchTag, i, System.currentTimeMillis());
+                    MqttMessage mqttMessage = new MqttMessage(msg.getBytes(StandardCharsets.UTF_8));
+                    mqttMessage.setQos(qos);
+                    pubClient.publish(topic, mqttMessage);
+                    int mqttMsgId = mqttMessage.getId();
+                    scope.send(i + 1, msgNum, mqttMsgId > 0 ? mqttMsgId : (i + 1), msg, "pubClient=" + pubClientId + ", qos=" + qos);
                 }
-            };
-            subClient.subscribe(topic, qos, listener);
 
-            TestLogHelper.logStep(log, PROTOCOL_TEST, 2, 3, "建立独立发布客户端 <" + pubClientId + "> 并发送 " + msgNum + " 条 QoS=" + qos + " 消息...");
-            pubClient = connect(url, pubClientId);
+                scope.step(3, 3, "自适应等待订阅端全量接收并核验 QoS 交付保障...");
+                boolean completed = latch.await(Math.max(6000, msgNum * 300L), TimeUnit.MILLISECONDS);
 
-            for (int i = 0; i < msgNum; i++) {
-                String msg = String.format("MQTT协议跨客户端消息[%s],num:%d,time:%d", batchTag, i, System.currentTimeMillis());
-                MqttMessage mqttMessage = new MqttMessage(msg.getBytes(StandardCharsets.UTF_8));
-                mqttMessage.setQos(qos);
-                pubClient.publish(topic, mqttMessage);
-                int mqttMsgId = mqttMessage.getId();
-                TestLogHelper.logSend(log, PROTOCOL_TEST, i + 1, msgNum, mqttMsgId > 0 ? mqttMsgId : (i + 1), msg, "pubClient=" + pubClientId + ", qos=" + qos);
-            }
-
-            TestLogHelper.logStep(log, PROTOCOL_TEST, 3, 3, "自适应等待订阅端全量接收并核验 QoS 交付保障...");
-            boolean completed = latch.await(Math.max(6000, msgNum * 300L), TimeUnit.MILLISECONDS);
-
-            long duration = System.currentTimeMillis() - start;
-            int totalReceived = recvCount.get();
-            boolean pass = msgNum > 0 && totalReceived >= msgNum;
-            String summary = String.format("MQTT发布订阅验证%s: 发布端[%s] -> 订阅端[%s], QoS=%d, 发送=%d, 成功消费=%d",
-                    pass ? "通过" : "未达预期", pubClientId, subClientId, qos, msgNum, totalReceived);
-            String detail = String.format("耗时=%dms, topic=%s, qos=%d, 等待完成=%s", duration, topic, qos, completed);
-
-            TestLogHelper.logVerdict(log, PROTOCOL_TEST, "MOT-1", "MQTT协议-独立双客户端发布与订阅", pass, summary, detail);
-            TestLogHelper.logCaseEnd(log, PROTOCOL_TEST, "MOT-1", "MQTT协议-独立双客户端发布与订阅", pass, duration);
-        } catch (Exception e) {
-            log.error(PROTOCOL_TEST, "Mqtt协议多端发布订阅测试失败，topic：<{}>", topic, e);
-            TestLogHelper.logVerdict(log, PROTOCOL_TEST, "MOT-1", "MQTT协议-独立双客户端发布与订阅", false,
-                    "执行异常: " + e, null);
-        } finally {
-            if (subClient != null && subClient.isConnected()) {
-                try {
-                    subClient.unsubscribe(topic);
-                } catch (Exception ignored) {
-                    // 关闭阶段的异常不影响判定
+                int totalReceived = recvCount.get();
+                boolean pass = msgNum > 0 && totalReceived >= msgNum;
+                String summary = String.format("MQTT发布订阅验证%s: 发布端[%s] -> 订阅端[%s], QoS=%d, 发送=%d, 成功消费=%d",
+                        pass ? "通过" : "未达预期", pubClientId, subClientId, qos, msgNum, totalReceived);
+                String detail = String.format("耗时=%dms, topic=%s, qos=%d, 等待完成=%s", scope.elapsedMs(), topic, qos, completed);
+                return scope.verdict(pass, summary, detail);
+            } finally {
+                if (subClient != null && subClient.isConnected()) {
+                    try {
+                        subClient.unsubscribe(topic);
+                    } catch (Exception ignored) {
+                        // 关闭阶段的异常不影响判定
+                    }
                 }
+                closeQuietly(subClient);
+                closeQuietly(pubClient);
             }
-            closeQuietly(subClient);
-            closeQuietly(pubClient);
-        }
+        });
     }
 }

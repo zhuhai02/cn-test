@@ -6,7 +6,9 @@ import com.tongtech.cntest.runner.annotation.Param;
 import com.tongtech.cntest.runner.annotation.TestCase;
 import com.tongtech.cntest.utils.PriorityUtil;
 import com.tongtech.cntest.utils.RawFileKeyReader;
+import com.tongtech.cntest.utils.CaseTemplate;
 import com.tongtech.cntest.utils.TestLogHelper;
+import com.tongtech.cntest.utils.WaitHelper;
 import com.tongtech.tlqcn.client.MessageCryptoGm4Consumer;
 import com.tongtech.tlqcn.client.MessageCryptoGm4Producer;
 import com.tongtech.tlqcn.client.admin.TlqcnAdmin;
@@ -56,7 +58,6 @@ public class BasicSendCases extends FunctionTestSupport {
         @Param(key = "consumerNum", cfg = "tlqcn.function-test-config.consumer-num") })
     public void syncSendTest(CaseParams p) {
         prepare(p);
-        long start = System.currentTimeMillis();
         int actualMsgNum = getParamInt("msgNum", msgNum > 0 ? msgNum : 10);
         int actualConsumerNum = getParamInt("consumerNum", consumerNum > 0 ? consumerNum : 1);
         String baseTopic = getParamString("topic", topic);
@@ -66,85 +67,82 @@ public class BasicSendCases extends FunctionTestSupport {
         params.put("topic", syncTopic);
         params.put("msgNum", actualMsgNum);
         params.put("consumerNum", actualConsumerNum);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-1.2", "基础消息模型-同步发送", "syncSendTest", params);
+        CaseTemplate.run(log, FUNCTION_TEST, "POC-1.2", "基础消息模型-同步发送", "syncSendTest", params, scope -> {
 
-        TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "清理并创建主题，启动 " + actualConsumerNum + " 个消费者...");
-        clearAndCreateTopic(syncTopic);
-        Producer<Long> producer = null;
-        List<Consumer<Long>> consumers = new ArrayList<>();
-        AtomicInteger receivedCount = new AtomicInteger(0);
-        AtomicInteger sendSuccessCount = new AtomicInteger(0);
-        AtomicInteger sendFailCount = new AtomicInteger(0);
+            scope.step(1, 3, "清理并创建主题，启动 " + actualConsumerNum + " 个消费者...");
+            clearAndCreateTopic(syncTopic);
+            Producer<Long> producer = null;
+            List<Consumer<Long>> consumers = new ArrayList<>();
+            AtomicInteger receivedCount = new AtomicInteger(0);
+            AtomicInteger sendSuccessCount = new AtomicInteger(0);
+            AtomicInteger sendFailCount = new AtomicInteger(0);
 
-        try {
-            for (int i = 0; i < actualConsumerNum; i++) {
-                final String consumerName = "sync_consumer_" + i;
-                Consumer<Long> consumer = tlqcnClient.newConsumer(Schema.INT64)
-                        .topic(syncTopic)
-                        .consumerName(consumerName)
-                        .subscriptionName("Sync_sub")
-                        .subscriptionType(SubscriptionType.Shared)
-                        .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
-                        .messageListener((cons, msg) -> {
-                            int curr = receivedCount.incrementAndGet();
-                            TestLogHelper.logReceive(log, FUNCTION_TEST, curr, actualMsgNum,
-                                    cons.getConsumerName(), msg.getMessageId(), msg.getValue(), null);
-                            try {
-                                cons.acknowledge(msg);
-                            } catch (TlqcnClientException e) {
-                                log.error(FUNCTION_TEST, "消费者确认异常", e);
-                            }
-                        })
-                        .subscribe();
-                consumers.add(consumer);
-            }
-
-            Thread.sleep(2000);
-            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "同步发送 " + actualMsgNum + " 条消息...");
-            producer = createProducer(syncTopic, Schema.INT64);
-            long totalSendTime = 0;
-
-            for (long i = 0; i < actualMsgNum; i++) {
-                long sendStartTime = System.currentTimeMillis();
-                try {
-                    MessageId send = producer.send(i);
-                    long sendCost = System.currentTimeMillis() - sendStartTime;
-                    totalSendTime += sendCost;
-                    sendSuccessCount.incrementAndGet();
-                    TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, actualMsgNum, send, i, "耗时 " + sendCost + "ms");
-                } catch (TlqcnClientException e) {
-                    sendFailCount.incrementAndGet();
-                    log.error(FUNCTION_TEST, "同步发送失败，内容<{}>: {}", i, e.getMessage());
+            try {
+                for (int i = 0; i < actualConsumerNum; i++) {
+                    final String consumerName = "sync_consumer_" + i;
+                    Consumer<Long> consumer = tlqcnClient.newConsumer(Schema.INT64)
+                            .topic(syncTopic)
+                            .consumerName(consumerName)
+                            .subscriptionName("Sync_sub")
+                            .subscriptionType(SubscriptionType.Shared)
+                            .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                            .messageListener((cons, msg) -> {
+                                int curr = receivedCount.incrementAndGet();
+                                scope.receive(curr, actualMsgNum,
+                                        cons.getConsumerName(), msg.getMessageId(), msg.getValue(), null);
+                                try {
+                                    cons.acknowledge(msg);
+                                } catch (TlqcnClientException e) {
+                                    log.error(FUNCTION_TEST, "消费者确认异常", e);
+                                }
+                            })
+                            .subscribe();
+                    consumers.add(consumer);
                 }
-            }
 
-            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "等待消费端拉取并核验消息完整性...");
-            long deadline = System.currentTimeMillis() + 10_000;
-            while (receivedCount.get() < actualMsgNum && System.currentTimeMillis() < deadline) {
-                Thread.sleep(200);
-            }
+                // 等待全部消费者连接就绪（替代固定 2s 等待）
+                consumers.forEach(c -> WaitHelper.awaitSubscriptionReady(log, FUNCTION_TEST, c, 5000));
+                scope.step(2, 3, "同步发送 " + actualMsgNum + " 条消息...");
+                producer = createProducer(syncTopic, Schema.INT64);
+                long totalSendTime = 0;
 
-            long duration = System.currentTimeMillis() - start;
-            double avgCost = sendSuccessCount.get() > 0 ? (double) totalSendTime / sendSuccessCount.get() : 0;
-            boolean pass = (sendSuccessCount.get() == actualMsgNum) && (receivedCount.get() == actualMsgNum);
-            String summary = String.format("同步发送验证%s: 发送成功=%d/%d, 失败=%d, 消费接收=%d/%d, 平均发送耗时=%.2fms",
-                    pass ? "通过" : "未达预期", sendSuccessCount.get(), actualMsgNum, sendFailCount.get(),
-                    receivedCount.get(), actualMsgNum, avgCost);
-            String detail = String.format("总耗时=%dms, 消费者数=%d, 丢失消息数=%d",
-                    duration, consumers.size(), Math.max(0, actualMsgNum - receivedCount.get()));
+                for (long i = 0; i < actualMsgNum; i++) {
+                    long sendStartTime = System.currentTimeMillis();
+                    try {
+                        MessageId send = producer.send(i);
+                        long sendCost = System.currentTimeMillis() - sendStartTime;
+                        totalSendTime += sendCost;
+                        sendSuccessCount.incrementAndGet();
+                        scope.send(i + 1, actualMsgNum, send, i, "耗时 " + sendCost + "ms");
+                    } catch (TlqcnClientException e) {
+                        sendFailCount.incrementAndGet();
+                        log.error(FUNCTION_TEST, "同步发送失败，内容<{}>: {}", i, e.getMessage());
+                    }
+                }
 
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-1.2", "基础消息模型-同步发送", pass, summary, detail);
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-1.2", "基础消息模型-同步发送", pass, duration);
-        } catch (Exception e) {
-            log.error(FUNCTION_TEST, "同步发送测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-1.2", "基础消息模型-同步发送", false,
-                    "执行异常: " + e.getMessage(), null);
-        } finally {
-            for (Consumer<Long> c : consumers) {
-                TestLogHelper.safeClose(c, c.getConsumerName(), log, FUNCTION_TEST);
+                scope.step(3, 3, "等待消费端拉取并核验消息完整性...");
+                long deadline = System.currentTimeMillis() + 10_000;
+                while (receivedCount.get() < actualMsgNum && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(200);
+                }
+
+                long duration = scope.elapsedMs();
+                double avgCost = sendSuccessCount.get() > 0 ? (double) totalSendTime / sendSuccessCount.get() : 0;
+                boolean pass = (sendSuccessCount.get() == actualMsgNum) && (receivedCount.get() == actualMsgNum);
+                String summary = String.format("同步发送验证%s: 发送成功=%d/%d, 失败=%d, 消费接收=%d/%d, 平均发送耗时=%.2fms",
+                        pass ? "通过" : "未达预期", sendSuccessCount.get(), actualMsgNum, sendFailCount.get(),
+                        receivedCount.get(), actualMsgNum, avgCost);
+                String detail = String.format("总耗时=%dms, 消费者数=%d, 丢失消息数=%d",
+                        duration, consumers.size(), Math.max(0, actualMsgNum - receivedCount.get()));
+
+                return scope.verdict(pass, summary, detail);
+            } finally {
+                for (Consumer<Long> c : consumers) {
+                    TestLogHelper.safeClose(c, c.getConsumerName(), log, FUNCTION_TEST);
+                }
+                TestLogHelper.safeClose(producer, "SyncProducer", log, FUNCTION_TEST);
             }
-            TestLogHelper.safeClose(producer, "SyncProducer", log, FUNCTION_TEST);
-        }
+        });
     }
 
     // ====================================================================================
@@ -158,7 +156,6 @@ public class BasicSendCases extends FunctionTestSupport {
         @Param(key = "consumerNum", cfg = "tlqcn.function-test-config.consumer-num") })
     public void asyncSendTest(CaseParams p) {
         prepare(p);
-        long start = System.currentTimeMillis();
         int actualMsgNum = getParamInt("msgNum", msgNum > 0 ? msgNum : 10);
         int actualConsumerNum = getParamInt("consumerNum", consumerNum > 0 ? consumerNum : 1);
         String baseTopic = getParamString("topic", topic);
@@ -168,92 +165,89 @@ public class BasicSendCases extends FunctionTestSupport {
         params.put("topic", asyncTopic);
         params.put("msgNum", actualMsgNum);
         params.put("consumerNum", actualConsumerNum);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-1.3", "基础消息模型-异步发送", "asyncSendTest", params);
+        CaseTemplate.run(log, FUNCTION_TEST, "POC-1.3", "基础消息模型-异步发送", "asyncSendTest", params, scope -> {
 
-        TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "清理并创建主题，启动 " + actualConsumerNum + " 个消费者...");
-        clearAndCreateTopic(asyncTopic);
-        Producer<Long> producer = null;
-        List<Consumer<Long>> consumers = new ArrayList<>();
-        AtomicInteger receivedCount = new AtomicInteger(0);
-        AtomicInteger sendSuccessCount = new AtomicInteger(0);
-        AtomicInteger sendFailCount = new AtomicInteger(0);
+            scope.step(1, 3, "清理并创建主题，启动 " + actualConsumerNum + " 个消费者...");
+            clearAndCreateTopic(asyncTopic);
+            Producer<Long> producer = null;
+            List<Consumer<Long>> consumers = new ArrayList<>();
+            AtomicInteger receivedCount = new AtomicInteger(0);
+            AtomicInteger sendSuccessCount = new AtomicInteger(0);
+            AtomicInteger sendFailCount = new AtomicInteger(0);
 
-        try {
-            for (int i = 0; i < actualConsumerNum; i++) {
-                final String consumerName = "async_consumer_" + i;
-                Consumer<Long> consumer = tlqcnClient.newConsumer(Schema.INT64)
-                        .topic(asyncTopic)
-                        .consumerName(consumerName)
-                        .subscriptionName("Async_sub")
-                        .subscriptionType(SubscriptionType.Shared)
-                        .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
-                        .messageListener((cons, msg) -> {
-                            int curr = receivedCount.incrementAndGet();
-                            TestLogHelper.logReceive(log, FUNCTION_TEST, curr, actualMsgNum,
-                                    cons.getConsumerName(), msg.getMessageId(), msg.getValue(), null);
-                            try {
-                                cons.acknowledge(msg);
-                            } catch (TlqcnClientException e) {
-                                log.error(FUNCTION_TEST, "消费者确认异常", e);
-                            }
-                        })
-                        .subscribe();
-                consumers.add(consumer);
+            try {
+                for (int i = 0; i < actualConsumerNum; i++) {
+                    final String consumerName = "async_consumer_" + i;
+                    Consumer<Long> consumer = tlqcnClient.newConsumer(Schema.INT64)
+                            .topic(asyncTopic)
+                            .consumerName(consumerName)
+                            .subscriptionName("Async_sub")
+                            .subscriptionType(SubscriptionType.Shared)
+                            .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                            .messageListener((cons, msg) -> {
+                                int curr = receivedCount.incrementAndGet();
+                                scope.receive(curr, actualMsgNum,
+                                        cons.getConsumerName(), msg.getMessageId(), msg.getValue(), null);
+                                try {
+                                    cons.acknowledge(msg);
+                                } catch (TlqcnClientException e) {
+                                    log.error(FUNCTION_TEST, "消费者确认异常", e);
+                                }
+                            })
+                            .subscribe();
+                    consumers.add(consumer);
+                }
+
+                // 等待全部消费者连接就绪（替代固定 2s 等待）
+                consumers.forEach(c -> WaitHelper.awaitSubscriptionReady(log, FUNCTION_TEST, c, 5000));
+                scope.step(2, 3, "并发异步发送 " + actualMsgNum + " 条消息...");
+                producer = createProducer(asyncTopic, Schema.INT64);
+                CountDownLatch sendLatch = new CountDownLatch(actualMsgNum);
+
+                for (long i = 0; i < actualMsgNum; i++) {
+                    long finalI = i;
+                    long sendStartTime = System.currentTimeMillis();
+                    producer.sendAsync(i)
+                            .thenAccept(send -> {
+                                long cost = System.currentTimeMillis() - sendStartTime;
+                                sendSuccessCount.incrementAndGet();
+                                scope.send(finalI + 1, actualMsgNum, send, finalI,
+                                        "耗时 " + cost + "ms");
+                                sendLatch.countDown();
+                            })
+                            .exceptionally(throwable -> {
+                                sendFailCount.incrementAndGet();
+                                log.error(FUNCTION_TEST, "异步发送异常，内容<{}>: {}", finalI, throwable.getMessage());
+                                sendLatch.countDown();
+                                return null;
+                            });
+                }
+
+                boolean allSendCompleted = sendLatch.await(30, TimeUnit.SECONDS);
+
+                scope.step(3, 3, "等待消费端拉取并核验消息完整性...");
+                long deadline = System.currentTimeMillis() + 10_000;
+                while (receivedCount.get() < actualMsgNum && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(200);
+                }
+
+                long duration = scope.elapsedMs();
+                boolean pass = allSendCompleted && (sendSuccessCount.get() == actualMsgNum)
+                        && (receivedCount.get() == actualMsgNum);
+                String summary = String.format("异步发送验证%s: 发送成功=%d/%d, 发送失败=%d, 消费接收=%d/%d",
+                        pass ? "通过" : "未达预期", sendSuccessCount.get(), actualMsgNum, sendFailCount.get(),
+                        receivedCount.get(), actualMsgNum);
+                String detail = String.format("总耗时=%dms, 发送完成=%s, 丢失数=%d",
+                        duration, allSendCompleted, Math.max(0, actualMsgNum - receivedCount.get()));
+
+                return scope.verdict(pass, summary, detail);
+            } finally {
+                for (Consumer<Long> c : consumers) {
+                    TestLogHelper.safeClose(c, c.getConsumerName(), log, FUNCTION_TEST);
+                }
+                TestLogHelper.safeClose(producer, "AsyncProducer", log, FUNCTION_TEST);
             }
-
-            Thread.sleep(2000);
-            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "并发异步发送 " + actualMsgNum + " 条消息...");
-            producer = createProducer(asyncTopic, Schema.INT64);
-            CountDownLatch sendLatch = new CountDownLatch(actualMsgNum);
-
-            for (long i = 0; i < actualMsgNum; i++) {
-                long finalI = i;
-                long sendStartTime = System.currentTimeMillis();
-                producer.sendAsync(i)
-                        .thenAccept(send -> {
-                            long cost = System.currentTimeMillis() - sendStartTime;
-                            sendSuccessCount.incrementAndGet();
-                            TestLogHelper.logSend(log, FUNCTION_TEST, finalI + 1, actualMsgNum, send, finalI,
-                                    "耗时 " + cost + "ms");
-                            sendLatch.countDown();
-                        })
-                        .exceptionally(throwable -> {
-                            sendFailCount.incrementAndGet();
-                            log.error(FUNCTION_TEST, "异步发送异常，内容<{}>: {}", finalI, throwable.getMessage());
-                            sendLatch.countDown();
-                            return null;
-                        });
-            }
-
-            boolean allSendCompleted = sendLatch.await(30, TimeUnit.SECONDS);
-
-            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "等待消费端拉取并核验消息完整性...");
-            long deadline = System.currentTimeMillis() + 10_000;
-            while (receivedCount.get() < actualMsgNum && System.currentTimeMillis() < deadline) {
-                Thread.sleep(200);
-            }
-
-            long duration = System.currentTimeMillis() - start;
-            boolean pass = allSendCompleted && (sendSuccessCount.get() == actualMsgNum)
-                    && (receivedCount.get() == actualMsgNum);
-            String summary = String.format("异步发送验证%s: 发送成功=%d/%d, 发送失败=%d, 消费接收=%d/%d",
-                    pass ? "通过" : "未达预期", sendSuccessCount.get(), actualMsgNum, sendFailCount.get(),
-                    receivedCount.get(), actualMsgNum);
-            String detail = String.format("总耗时=%dms, 发送完成=%s, 丢失数=%d",
-                    duration, allSendCompleted, Math.max(0, actualMsgNum - receivedCount.get()));
-
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-1.3", "基础消息模型-异步发送", pass, summary, detail);
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-1.3", "基础消息模型-异步发送", pass, duration);
-        } catch (Exception e) {
-            log.error(FUNCTION_TEST, "异步发送测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-1.3", "基础消息模型-异步发送", false,
-                    "执行异常: " + e.getMessage(), null);
-        } finally {
-            for (Consumer<Long> c : consumers) {
-                TestLogHelper.safeClose(c, c.getConsumerName(), log, FUNCTION_TEST);
-            }
-            TestLogHelper.safeClose(producer, "AsyncProducer", log, FUNCTION_TEST);
-        }
+        });
     }
 
     // ====================================================================================
@@ -266,90 +260,85 @@ public class BasicSendCases extends FunctionTestSupport {
         @Param(key = "msgNum", cfg = "tlqcn.function-test-config.msg-num", fallback = "10", positive = true) })
     public void onewaySendTest(CaseParams p) {
         prepare(p);
-        long start = System.currentTimeMillis();
         int onewayMsgCount = getParamInt("msgNum", 20);
         String onewayTopic = getParamString("topic", topic)
                 + (getParamString("topic", topic).endsWith("_oneway") ? "" : "_oneway");
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("topic", onewayTopic);
         params.put("msgNum", onewayMsgCount);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-1.4", "基础消息模型-单向发送", "onewaySendTest", params);
+        CaseTemplate.run(log, FUNCTION_TEST, "POC-1.4", "基础消息模型-单向发送", "onewaySendTest", params, scope -> {
 
-        clearAndCreateTopic(onewayTopic);
-        Producer<String> producer = null;
-        Consumer<String> consumer = null;
-        try {
-            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "创建单向消费端并预备监听...");
-            consumer = tlqcnClient.newConsumer(Schema.STRING)
-                    .topic(onewayTopic)
-                    .consumerName("oneway_consumer")
-                    .subscriptionName("oneway_sub")
-                    .subscriptionType(SubscriptionType.Shared)
-                    .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
-                    .subscribe();
+            clearAndCreateTopic(onewayTopic);
+            Producer<String> producer = null;
+            Consumer<String> consumer = null;
+            try {
+                scope.step(1, 3, "创建单向消费端并预备监听...");
+                consumer = tlqcnClient.newConsumer(Schema.STRING)
+                        .topic(onewayTopic)
+                        .consumerName("oneway_consumer")
+                        .subscriptionName("oneway_sub")
+                        .subscriptionType(SubscriptionType.Shared)
+                        .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                        .subscribe();
 
-            producer = createProducer(onewayTopic, Schema.STRING);
-            List<Long> sendCosts = new ArrayList<>();
-            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "开始单向(非阻塞)发送 " + onewayMsgCount + " 条消息...");
+                producer = createProducer(onewayTopic, Schema.STRING);
+                List<Long> sendCosts = new ArrayList<>();
+                scope.step(2, 3, "开始单向(非阻塞)发送 " + onewayMsgCount + " 条消息...");
 
-            for (int i = 0; i < onewayMsgCount; i++) {
-                String payload = "oneway-message-" + i;
-                long t0 = System.nanoTime();
-                CompletableFuture<MessageId> future = producer.sendAsync(payload);
-                long costNs = System.nanoTime() - t0;
-                double costMs = costNs / 1_000_000.0;
-                sendCosts.add(costNs);
-                int finalI = i;
-                future.thenAccept(mid -> {
-                    TestLogHelper.logSend(log, FUNCTION_TEST, finalI + 1, onewayMsgCount, mid, payload,
-                            String.format("发起耗时: %.3fms", costMs));
-                });
-            }
-
-            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "消费端校验单向消息是否全量到达...");
-            int receivedCount = 0;
-            for (int i = 0; i < onewayMsgCount; i++) {
-                Message<String> msg = consumer.receive(5, TimeUnit.SECONDS);
-                if (msg != null) {
-                    receivedCount++;
-                    consumer.acknowledge(msg);
-                    TestLogHelper.logReceive(log, FUNCTION_TEST, receivedCount, onewayMsgCount, "oneway_consumer",
-                            msg.getMessageId(), msg.getValue(), null);
-                } else {
-                    break;
+                for (int i = 0; i < onewayMsgCount; i++) {
+                    String payload = "oneway-message-" + i;
+                    long t0 = System.nanoTime();
+                    CompletableFuture<MessageId> future = producer.sendAsync(payload);
+                    long costNs = System.nanoTime() - t0;
+                    double costMs = costNs / 1_000_000.0;
+                    sendCosts.add(costNs);
+                    int finalI = i;
+                    future.thenAccept(mid -> {
+                        scope.send(finalI + 1, onewayMsgCount, mid, payload,
+                                String.format("发起耗时: %.3fms", costMs));
+                    });
                 }
-            }
 
-            double avgCostMs = 0;
-            if (!sendCosts.isEmpty()) {
-                long sumNs = 0L;
-                for (Long cost : sendCosts) {
-                    if (cost != null) {
-                        sumNs += cost;
+                scope.step(3, 3, "消费端校验单向消息是否全量到达...");
+                int receivedCount = 0;
+                for (int i = 0; i < onewayMsgCount; i++) {
+                    Message<String> msg = consumer.receive(5, TimeUnit.SECONDS);
+                    if (msg != null) {
+                        receivedCount++;
+                        consumer.acknowledge(msg);
+                        scope.receive(receivedCount, onewayMsgCount, "oneway_consumer",
+                                msg.getMessageId(), msg.getValue(), null);
+                    } else {
+                        break;
                     }
                 }
-                avgCostMs = (double) sumNs / sendCosts.size() / 1_000_000.0;
+
+                double avgCostMs = 0;
+                if (!sendCosts.isEmpty()) {
+                    long sumNs = 0L;
+                    for (Long cost : sendCosts) {
+                        if (cost != null) {
+                            sumNs += cost;
+                        }
+                    }
+                    avgCostMs = (double) sumNs / sendCosts.size() / 1_000_000.0;
+                }
+                boolean nonBlockingPass = avgCostMs < 5.0;
+                boolean receivePass = (receivedCount == onewayMsgCount);
+                boolean pass = nonBlockingPass && receivePass;
+                long duration = scope.elapsedMs();
+
+                String summary = String.format("单向发送验证%s: 发送=%d, 消费接收=%d, 平均调用耗时=%.3fms",
+                        pass ? "通过" : "未达预期", onewayMsgCount, receivedCount, avgCostMs);
+                String detail = String.format("总耗时=%dms, 非阻塞判定=%s, 接收完整性=%s",
+                        duration, nonBlockingPass, receivePass);
+
+                return scope.verdict(pass, summary, detail);
+            } finally {
+                TestLogHelper.safeClose(consumer, "OnewayConsumer", log, FUNCTION_TEST);
+                TestLogHelper.safeClose(producer, "OnewayProducer", log, FUNCTION_TEST);
             }
-            boolean nonBlockingPass = avgCostMs < 5.0;
-            boolean receivePass = (receivedCount == onewayMsgCount);
-            boolean pass = nonBlockingPass && receivePass;
-            long duration = System.currentTimeMillis() - start;
-
-            String summary = String.format("单向发送验证%s: 发送=%d, 消费接收=%d, 平均调用耗时=%.3fms",
-                    pass ? "通过" : "未达预期", onewayMsgCount, receivedCount, avgCostMs);
-            String detail = String.format("总耗时=%dms, 非阻塞判定=%s, 接收完整性=%s",
-                    duration, nonBlockingPass, receivePass);
-
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-1.4", "基础消息模型-单向发送", pass, summary, detail);
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-1.4", "基础消息模型-单向发送", pass, duration);
-        } catch (Exception e) {
-            log.error(FUNCTION_TEST, "单向发送测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-1.4", "基础消息模型-单向发送", false,
-                    "执行异常: " + e.getMessage(), null);
-        } finally {
-            TestLogHelper.safeClose(consumer, "OnewayConsumer", log, FUNCTION_TEST);
-            TestLogHelper.safeClose(producer, "OnewayProducer", log, FUNCTION_TEST);
-        }
+        });
     }
 
     // ====================================================================================
@@ -377,20 +366,19 @@ public class BasicSendCases extends FunctionTestSupport {
     }
 
     private void batchSendTest(int batchSize) {
-        long start = System.currentTimeMillis();
         String baseTopic = getParamString("topic", topic);
         String batchTopic = baseTopic + (baseTopic.endsWith("_batch") ? "" : "_batch") + "_" + batchSize;
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("batchTopic", batchTopic);
         params.put("batchSize", batchSize);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.13", "批量发送-聚合投递 (Size: " + batchSize + ")",
-                "batchSendTest", params);
+        String caseName = "批量发送-聚合投递 (Size: " + batchSize + ")";
 
-        clearAndCreateTopic(batchTopic);
-        Producer<Long> producer = null;
-        Consumer<Long> batchConsumer = null;
-        try {
-            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "启动批量消费者，配置消息监听器...");
+        CaseTemplate.run(log, FUNCTION_TEST, "POC-3.13", caseName, "batchSendTest", params, scope -> {
+            clearAndCreateTopic(batchTopic);
+            Producer<Long> producer = null;
+            Consumer<Long> batchConsumer = null;
+            try {
+            scope.step(1, 3, "启动批量消费者，配置消息监听器...");
             CountDownLatch receiveLatch = new CountDownLatch(batchSize);
             AtomicInteger receiveCount = new AtomicInteger(0);
 
@@ -402,7 +390,7 @@ public class BasicSendCases extends FunctionTestSupport {
                     .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                     .messageListener((cons, msg) -> {
                         int curr = receiveCount.incrementAndGet();
-                        TestLogHelper.logReceive(log, FUNCTION_TEST, curr, batchSize, "batch_consumer",
+                        scope.receive(curr, batchSize, "batch_consumer",
                                 msg.getMessageId(), msg.getValue(), null);
                         receiveLatch.countDown();
                         try {
@@ -412,8 +400,9 @@ public class BasicSendCases extends FunctionTestSupport {
                     })
                     .subscribe();
 
-            Thread.sleep(2000);
-            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "高通量批量发送 " + batchSize + " 条消息...");
+            // 等待消费者连接就绪（替代固定 2s 等待）
+            WaitHelper.awaitSubscriptionReady(log, FUNCTION_TEST, batchConsumer, 5000);
+            scope.step(2, 3, "高通量批量发送 " + batchSize + " 条消息...");
             producer = createProducer(batchTopic, Schema.INT64);
             long sendStart = System.currentTimeMillis();
             for (long i = 0; i < batchSize; i++) {
@@ -424,25 +413,18 @@ public class BasicSendCases extends FunctionTestSupport {
             log.info(FUNCTION_TEST, "批量发送完成，耗时: {}ms, 吞吐: {}条/s",
                     sendDuration, sendDuration > 0 ? String.format("%.1f", (double) batchSize * 1000 / sendDuration) : "0");
 
-            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "等待批量消费端全部签收...");
+            scope.step(3, 3, "等待批量消费端全部签收...");
             boolean completed = receiveLatch.await(60, TimeUnit.SECONDS);
 
-            long duration = System.currentTimeMillis() - start;
+            long duration = scope.elapsedMs();
             boolean pass = completed && (receiveCount.get() == batchSize);
             String summary = String.format("批量发送验证%s: 批量大小=%d, 发送耗时=%dms, 消费全量接收=%d/%d",
                     pass ? "通过" : "未达预期", batchSize, sendDuration, receiveCount.get(), batchSize);
-
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.13", "批量发送-聚合投递 (Size: " + batchSize + ")", pass,
-                    summary, "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.13", "批量发送-聚合投递 (Size: " + batchSize + ")", pass,
-                    duration);
-        } catch (Exception e) {
-            log.error(FUNCTION_TEST, "批量发送测试异常: {}", e.getMessage());
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.13", "批量发送-聚合投递", false,
-                    "执行异常: " + e.getMessage(), null);
-        } finally {
+            return scope.verdict(pass, summary, "耗时: " + duration + "ms");
+            } finally {
             TestLogHelper.safeClose(batchConsumer, "BatchConsumer", log, FUNCTION_TEST);
             TestLogHelper.safeClose(producer, "BatchProducer", log, FUNCTION_TEST);
-        }
+            }
+        });
     }
 }

@@ -6,6 +6,7 @@ import com.tongtech.cntest.runner.annotation.Param;
 import com.tongtech.cntest.runner.annotation.TestCase;
 import com.tongtech.cntest.utils.PriorityUtil;
 import com.tongtech.cntest.utils.RawFileKeyReader;
+import com.tongtech.cntest.utils.CaseTemplate;
 import com.tongtech.cntest.utils.TestLogHelper;
 import com.tongtech.tlqcn.client.MessageCryptoGm4Consumer;
 import com.tongtech.tlqcn.client.MessageCryptoGm4Producer;
@@ -56,7 +57,6 @@ public class RetryAckCases extends FunctionTestSupport {
         @Param(key = "maxRedeliveries", value = "2") })
     public void deadLetterQueueTest(CaseParams p) {
         prepare(p);
-        long start = System.currentTimeMillis();
         String baseTopic = getParamString("topic", topic);
         String dlqSourceTopic = baseTopic + (baseTopic.endsWith("_dlq") ? "" : "_dlq");
         String deadLetterTopic = dlqSourceTopic + "_DLQ";
@@ -67,83 +67,78 @@ public class RetryAckCases extends FunctionTestSupport {
         params.put("deadLetterTopic", deadLetterTopic);
         params.put("maxRedeliveries", maxRedeliverCount);
         params.put("msgNum", sendCount);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-5.6", "死信队列-最大重试转入DLQ", "deadLetterQueueTest", params);
+        CaseTemplate.run(log, FUNCTION_TEST, "POC-5.6", "死信队列-最大重试转入DLQ", "deadLetterQueueTest", params, scope -> {
 
-        clearAndCreateTopic(dlqSourceTopic);
-        clearAndCreateTopic(deadLetterTopic);
-        Consumer<String> normalConsumer = null;
-        Consumer<String> dlqConsumer = null;
-        Producer<String> producer = null;
-        AtomicInteger dlqReceivedCount = new AtomicInteger(0);
+            clearAndCreateTopic(dlqSourceTopic);
+            clearAndCreateTopic(deadLetterTopic);
+            Consumer<String> normalConsumer = null;
+            Consumer<String> dlqConsumer = null;
+            Producer<String> producer = null;
+            AtomicInteger dlqReceivedCount = new AtomicInteger(0);
 
-        try {
-            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "创建业务消费者 (重试上限" + maxRedeliverCount + "次) 和死信队列专属消费者...");
-            normalConsumer = tlqcnClient.newConsumer(Schema.STRING)
-                    .topic(dlqSourceTopic)
-                    .consumerName("normal_consumer")
-                    .subscriptionName("normal_sub")
-                    .subscriptionType(SubscriptionType.Shared)
-                    .negativeAckRedeliveryDelay(1, TimeUnit.SECONDS)
-                    .deadLetterPolicy(DeadLetterPolicy.builder()
-                            .maxRedeliverCount(maxRedeliverCount)
-                            .deadLetterTopic(deadLetterTopic)
-                            .build())
-                    .messageListener((c, msg) -> {
-                        log.info(FUNCTION_TEST,
-                                "   [业务消费重试] 消费消息<{}>, msgId<{}>, redeliveryCount<{}> -> 执行 negativeAcknowledge",
-                                msg.getValue(), msg.getMessageId(), msg.getRedeliveryCount());
-                        c.negativeAcknowledge(msg);
-                    })
-                    .subscribe();
+            try {
+                scope.step(1, 3, "创建业务消费者 (重试上限" + maxRedeliverCount + "次) 和死信队列专属消费者...");
+                normalConsumer = tlqcnClient.newConsumer(Schema.STRING)
+                        .topic(dlqSourceTopic)
+                        .consumerName("normal_consumer")
+                        .subscriptionName("normal_sub")
+                        .subscriptionType(SubscriptionType.Shared)
+                        .negativeAckRedeliveryDelay(1, TimeUnit.SECONDS)
+                        .deadLetterPolicy(DeadLetterPolicy.builder()
+                                .maxRedeliverCount(maxRedeliverCount)
+                                .deadLetterTopic(deadLetterTopic)
+                                .build())
+                        .messageListener((c, msg) -> {
+                            log.info(FUNCTION_TEST,
+                                    "   [业务消费重试] 消费消息<{}>, msgId<{}>, redeliveryCount<{}> -> 执行 negativeAcknowledge",
+                                    msg.getValue(), msg.getMessageId(), msg.getRedeliveryCount());
+                            c.negativeAcknowledge(msg);
+                        })
+                        .subscribe();
 
-            dlqConsumer = tlqcnClient.newConsumer(Schema.STRING)
-                    .topic(deadLetterTopic)
-                    .consumerName("dlq_consumer")
-                    .subscriptionName("dlq_sub")
-                    .subscriptionType(SubscriptionType.Shared)
-                    .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
-                    .messageListener((c, msg) -> {
-                        int curr = dlqReceivedCount.incrementAndGet();
-                        TestLogHelper.logReceive(log, FUNCTION_TEST, curr, sendCount, "dlq_consumer",
-                                msg.getMessageId(), msg.getValue(), "死信拦截成功");
-                        try {
-                            c.acknowledge(msg);
-                        } catch (TlqcnClientException ignored) {
-                        }
-                    })
-                    .subscribe();
+                dlqConsumer = tlqcnClient.newConsumer(Schema.STRING)
+                        .topic(deadLetterTopic)
+                        .consumerName("dlq_consumer")
+                        .subscriptionName("dlq_sub")
+                        .subscriptionType(SubscriptionType.Shared)
+                        .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                        .messageListener((c, msg) -> {
+                            int curr = dlqReceivedCount.incrementAndGet();
+                            scope.receive(curr, sendCount, "dlq_consumer",
+                                    msg.getMessageId(), msg.getValue(), "死信拦截成功");
+                            try {
+                                c.acknowledge(msg);
+                            } catch (TlqcnClientException ignored) {
+                            }
+                        })
+                        .subscribe();
 
-            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "发送 " + sendCount + " 条消息，触发多次消费失败重试...");
-            producer = createProducer(dlqSourceTopic, Schema.STRING);
-            for (int i = 0; i < sendCount; i++) {
-                String payload = "dlq-test-msg-" + i;
-                MessageId sendId = producer.send(payload);
-                TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, sendCount, sendId, payload, "准备触发重试至DLQ");
+                scope.step(2, 3, "发送 " + sendCount + " 条消息，触发多次消费失败重试...");
+                producer = createProducer(dlqSourceTopic, Schema.STRING);
+                for (int i = 0; i < sendCount; i++) {
+                    String payload = "dlq-test-msg-" + i;
+                    MessageId sendId = producer.send(payload);
+                    scope.send(i + 1, sendCount, sendId, payload, "准备触发重试至DLQ");
+                }
+
+                scope.step(3, 3, "等待死信队列沉降并校验条数...");
+                long deadline = System.currentTimeMillis() + 15_000;
+                while (dlqReceivedCount.get() < sendCount && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(500);
+                }
+
+                long duration = scope.elapsedMs();
+                boolean pass = dlqReceivedCount.get() == sendCount;
+                String summary = String.format("死信队列验证%s: 发送=%d, 最终转入DLQ=%d/%d",
+                        pass ? "通过" : "未达预期", sendCount, dlqReceivedCount.get(), sendCount);
+
+                return scope.verdict(pass, summary, "耗时: " + duration + "ms");
+            } finally {
+                TestLogHelper.safeClose(normalConsumer, "NormalConsumer", log, FUNCTION_TEST);
+                TestLogHelper.safeClose(dlqConsumer, "DlqConsumer", log, FUNCTION_TEST);
+                TestLogHelper.safeClose(producer, "DlqProducer", log, FUNCTION_TEST);
             }
-
-            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "等待死信队列沉降并校验条数...");
-            long deadline = System.currentTimeMillis() + 15_000;
-            while (dlqReceivedCount.get() < sendCount && System.currentTimeMillis() < deadline) {
-                Thread.sleep(500);
-            }
-
-            long duration = System.currentTimeMillis() - start;
-            boolean pass = dlqReceivedCount.get() == sendCount;
-            String summary = String.format("死信队列验证%s: 发送=%d, 最终转入DLQ=%d/%d",
-                    pass ? "通过" : "未达预期", sendCount, dlqReceivedCount.get(), sendCount);
-
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.6", "死信队列-最大重试转入DLQ", pass, summary,
-                    "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-5.6", "死信队列-最大重试转入DLQ", pass, duration);
-        } catch (Exception e) {
-            log.error(FUNCTION_TEST, "死信队列测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.6", "死信队列-最大重试转入DLQ", false,
-                    "执行异常: " + e.getMessage(), null);
-        } finally {
-            TestLogHelper.safeClose(normalConsumer, "NormalConsumer", log, FUNCTION_TEST);
-            TestLogHelper.safeClose(dlqConsumer, "DlqConsumer", log, FUNCTION_TEST);
-            TestLogHelper.safeClose(producer, "DlqProducer", log, FUNCTION_TEST);
-        }
+        });
     }
 
     // ====================================================================================
@@ -157,7 +152,6 @@ public class RetryAckCases extends FunctionTestSupport {
         @Param(key = "nackDelaySec", value = "2") })
     public void consumerRetryTest(CaseParams p) {
         prepare(p);
-        long start = System.currentTimeMillis();
         String baseTopic = getParamString("topic", topic);
         String retryTopic = baseTopic + (baseTopic.endsWith("_consumer_retry") ? "" : "_consumer_retry");
         final int targetSuccessAttempt = getParamInt("maxRetry", 3);
@@ -166,73 +160,68 @@ public class RetryAckCases extends FunctionTestSupport {
         params.put("topic", retryTopic);
         params.put("maxRetry", targetSuccessAttempt);
         params.put("nackDelaySec", nackDelaySec);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-5.5", "消费模式-消息重试", "consumerRetryTest", params);
+        CaseTemplate.run(log, FUNCTION_TEST, "POC-5.5", "消费模式-消息重试", "consumerRetryTest", params, scope -> {
 
-        clearAndCreateTopic(retryTopic);
-        Producer<String> producer = null;
-        Consumer<String> consumer = null;
-        try {
-            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3,
-                    "启动消费者并配置 negativeAckRedeliveryDelay=" + nackDelaySec + "s...");
-            consumer = tlqcnClient.newConsumer(Schema.STRING)
-                    .topic(retryTopic)
-                    .consumerName("retry_consumer")
-                    .subscriptionName("retry_sub")
-                    .subscriptionType(SubscriptionType.Shared)
-                    .negativeAckRedeliveryDelay(nackDelaySec, TimeUnit.SECONDS)
-                    .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
-                    .subscribe();
+            clearAndCreateTopic(retryTopic);
+            Producer<String> producer = null;
+            Consumer<String> consumer = null;
+            try {
+                scope.step(1, 3,
+                        "启动消费者并配置 negativeAckRedeliveryDelay=" + nackDelaySec + "s...");
+                consumer = tlqcnClient.newConsumer(Schema.STRING)
+                        .topic(retryTopic)
+                        .consumerName("retry_consumer")
+                        .subscriptionName("retry_sub")
+                        .subscriptionType(SubscriptionType.Shared)
+                        .negativeAckRedeliveryDelay(nackDelaySec, TimeUnit.SECONDS)
+                        .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                        .subscribe();
 
-            producer = createProducer(retryTopic, Schema.STRING);
-            String messageBody = "retry-test-message";
-            MessageId msgId = producer.send(messageBody);
-            TestLogHelper.logSend(log, FUNCTION_TEST, 1, 1, msgId, messageBody, "重试源消息发送");
+                producer = createProducer(retryTopic, Schema.STRING);
+                String messageBody = "retry-test-message";
+                MessageId msgId = producer.send(messageBody);
+                scope.send(1, 1, msgId, messageBody, "重试源消息发送");
 
-            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3,
-                    String.format("模拟前 %d 次业务失败 (NACK 重投)，第 %d 次成功 ACK 签收...",
-                            Math.max(1, targetSuccessAttempt - 1), targetSuccessAttempt));
-            int currentAttempt = 0;
-            boolean success = false;
+                scope.step(2, 3,
+                        String.format("模拟前 %d 次业务失败 (NACK 重投)，第 %d 次成功 ACK 签收...",
+                                Math.max(1, targetSuccessAttempt - 1), targetSuccessAttempt));
+                int currentAttempt = 0;
+                boolean success = false;
 
-            while (currentAttempt < targetSuccessAttempt + 2) {
-                Message<String> msg = consumer.receive((int) (nackDelaySec + 6), TimeUnit.SECONDS);
-                if (msg == null)
-                    break;
+                while (currentAttempt < targetSuccessAttempt + 2) {
+                    Message<String> msg = consumer.receive((int) (nackDelaySec + 6), TimeUnit.SECONDS);
+                    if (msg == null)
+                        break;
 
-                currentAttempt++;
-                TestLogHelper.logReceive(log, FUNCTION_TEST, currentAttempt, targetSuccessAttempt, "retry_consumer",
-                        msg.getMessageId(), msg.getValue(), "redeliveryCount=" + msg.getRedeliveryCount()
-                                + (currentAttempt < targetSuccessAttempt ? " -> 执行 NACK 请求重投" : " -> 执行 ACK 最终确认"));
+                    currentAttempt++;
+                    scope.receive(currentAttempt, targetSuccessAttempt, "retry_consumer",
+                            msg.getMessageId(), msg.getValue(), "redeliveryCount=" + msg.getRedeliveryCount()
+                                    + (currentAttempt < targetSuccessAttempt ? " -> 执行 NACK 请求重投" : " -> 执行 ACK 最终确认"));
 
-                if (currentAttempt < targetSuccessAttempt) {
-                    consumer.negativeAcknowledge(msg);
-                } else {
-                    consumer.acknowledge(msg);
-                    success = true;
-                    break;
+                    if (currentAttempt < targetSuccessAttempt) {
+                        consumer.negativeAcknowledge(msg);
+                    } else {
+                        consumer.acknowledge(msg);
+                        success = true;
+                        break;
+                    }
                 }
+
+                scope.step(3, 3, "确认消费成功后，验证不再收到重试消息...");
+                Message<String> shouldBeNull = consumer.receive(3, TimeUnit.SECONDS);
+                boolean retryStopped = (shouldBeNull == null);
+
+                long duration = scope.elapsedMs();
+                boolean pass = success && currentAttempt == targetSuccessAttempt && retryStopped;
+                String summary = String.format("消费重试验证%s: 目标尝试=%d, 实际尝试=%d, 最终成功=%s, 重试停止=%s",
+                        pass ? "通过" : "未达预期", targetSuccessAttempt, currentAttempt, success, retryStopped);
+
+                return scope.verdict(pass, summary, "耗时: " + duration + "ms");
+            } finally {
+                TestLogHelper.safeClose(consumer, "RetryConsumer", log, FUNCTION_TEST);
+                TestLogHelper.safeClose(producer, "RetryProducer", log, FUNCTION_TEST);
             }
-
-            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "确认消费成功后，验证不再收到重试消息...");
-            Message<String> shouldBeNull = consumer.receive(3, TimeUnit.SECONDS);
-            boolean retryStopped = (shouldBeNull == null);
-
-            long duration = System.currentTimeMillis() - start;
-            boolean pass = success && currentAttempt == targetSuccessAttempt && retryStopped;
-            String summary = String.format("消费重试验证%s: 目标尝试=%d, 实际尝试=%d, 最终成功=%s, 重试停止=%s",
-                    pass ? "通过" : "未达预期", targetSuccessAttempt, currentAttempt, success, retryStopped);
-
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.5", "消费模式-消息重试", pass, summary,
-                    "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-5.5", "消费模式-消息重试", pass, duration);
-        } catch (Exception e) {
-            log.error(FUNCTION_TEST, "消费重试测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.5", "消费模式-消息重试", false,
-                    "执行异常: " + e.getMessage(), null);
-        } finally {
-            TestLogHelper.safeClose(consumer, "RetryConsumer", log, FUNCTION_TEST);
-            TestLogHelper.safeClose(producer, "RetryProducer", log, FUNCTION_TEST);
-        }
+        });
     }
 
     // ====================================================================================
@@ -245,86 +234,80 @@ public class RetryAckCases extends FunctionTestSupport {
         @Param(key = "nackDelaySec", value = "3") })
     public void manualAckTest(CaseParams p) {
         prepare(p);
-        long start = System.currentTimeMillis();
         String baseTopic = getParamString("topic", topic);
         String manualTopic = baseTopic + (baseTopic.endsWith("_manual_ack") ? "" : "_manual_ack");
         final int nackRedeliveryDelaySec = getParamInt("nackDelaySec", 3);
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("topic", manualTopic);
         params.put("nackDelaySec", nackRedeliveryDelaySec);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.17", "手动确认-ACK/NACK机制", "manualAckTest", params);
+        CaseTemplate.run(log, FUNCTION_TEST, "POC-3.17", "手动确认-ACK/NACK机制", "manualAckTest", params, scope -> {
 
-        clearAndCreateTopic(manualTopic);
-        Producer<String> producer = null;
-        Consumer<String> consumer = null;
-        try {
-            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3,
-                    "启动拉取式消费者，配置 negativeAckRedeliveryDelay=" + nackRedeliveryDelaySec + "s...");
-            consumer = tlqcnClient.newConsumer(Schema.STRING)
-                    .topic(manualTopic)
-                    .consumerName("manual_ack_consumer")
-                    .subscriptionName("manual_ack_sub")
-                    .subscriptionType(SubscriptionType.Exclusive)
-                    .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
-                    .ackTimeout(30, TimeUnit.SECONDS)
-                    .negativeAckRedeliveryDelay(nackRedeliveryDelaySec, TimeUnit.SECONDS)
-                    .subscribe();
+            clearAndCreateTopic(manualTopic);
+            Producer<String> producer = null;
+            Consumer<String> consumer = null;
+            try {
+                scope.step(1, 3,
+                        "启动拉取式消费者，配置 negativeAckRedeliveryDelay=" + nackRedeliveryDelaySec + "s...");
+                consumer = tlqcnClient.newConsumer(Schema.STRING)
+                        .topic(manualTopic)
+                        .consumerName("manual_ack_consumer")
+                        .subscriptionName("manual_ack_sub")
+                        .subscriptionType(SubscriptionType.Exclusive)
+                        .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                        .ackTimeout(30, TimeUnit.SECONDS)
+                        .negativeAckRedeliveryDelay(nackRedeliveryDelaySec, TimeUnit.SECONDS)
+                        .subscribe();
 
-            producer = createProducer(manualTopic, Schema.STRING);
+                producer = createProducer(manualTopic, Schema.STRING);
 
-            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "阶段1: 手动 ACK -> 验证消息被删除，不再二次投递...");
-            String ackBody = "ack-then-delete-msg";
-            MessageId ackSendId = producer.send(ackBody);
-            TestLogHelper.logSend(log, FUNCTION_TEST, 1, 2, ackSendId, ackBody, "阶段1-发送待ACK消息");
-            Message<String> ackMsg = consumer.receive(8, TimeUnit.SECONDS);
+                scope.step(2, 3, "阶段1: 手动 ACK -> 验证消息被删除，不再二次投递...");
+                String ackBody = "ack-then-delete-msg";
+                MessageId ackSendId = producer.send(ackBody);
+                scope.send(1, 2, ackSendId, ackBody, "阶段1-发送待ACK消息");
+                Message<String> ackMsg = consumer.receive(8, TimeUnit.SECONDS);
 
-            boolean phase1Pass = false;
-            if (ackMsg != null) {
-                TestLogHelper.logReceive(log, FUNCTION_TEST, 1, 2, "manual_ack_consumer",
-                        ackMsg.getMessageId(), ackMsg.getValue(), "阶段1-收到待ACK消息");
-                consumer.acknowledge(ackMsg);
-                log.info(FUNCTION_TEST, "   已手动执行 ACK 确认，等待验证无重复投递...");
-                Thread.sleep((nackRedeliveryDelaySec + 2) * 1000L);
-                Message<String> afterAck = consumer.receive(2, TimeUnit.SECONDS);
-                phase1Pass = (afterAck == null);
-            }
-
-            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "阶段2: 手动 NACK -> 验证消息重新入队并于延迟后再次投递...");
-            String nackBody = "nack-then-requeue-msg";
-            MessageId nackSendId = producer.send(nackBody);
-            TestLogHelper.logSend(log, FUNCTION_TEST, 2, 2, nackSendId, nackBody, "阶段2-发送待NACK消息");
-            Message<String> nackMsg = consumer.receive(8, TimeUnit.SECONDS);
-
-            boolean phase2Pass = false;
-            if (nackMsg != null) {
-                TestLogHelper.logReceive(log, FUNCTION_TEST, 2, 2, "manual_ack_consumer",
-                        nackMsg.getMessageId(), nackMsg.getValue(), "阶段2-收到待NACK消息(执行NACK)");
-                consumer.negativeAcknowledge(nackMsg);
-                log.info(FUNCTION_TEST, "   已手动执行 NACK，等待 {} 秒观察重新入队投递...", nackRedeliveryDelaySec);
-                Message<String> requeued = consumer.receive(nackRedeliveryDelaySec + 6, TimeUnit.SECONDS);
-                if (requeued != null && nackBody.equals(requeued.getValue())) {
-                    phase2Pass = true;
-                    consumer.acknowledge(requeued);
-                    TestLogHelper.logReceive(log, FUNCTION_TEST, 2, 2, "manual_ack_consumer",
-                            requeued.getMessageId(), requeued.getValue(), "阶段2-重新入队后成功拉取并最终ACK");
+                boolean phase1Pass = false;
+                if (ackMsg != null) {
+                    scope.receive(1, 2, "manual_ack_consumer",
+                            ackMsg.getMessageId(), ackMsg.getValue(), "阶段1-收到待ACK消息");
+                    consumer.acknowledge(ackMsg);
+                    log.info(FUNCTION_TEST, "   已手动执行 ACK 确认，等待验证无重复投递...");
+                    Thread.sleep((nackRedeliveryDelaySec + 2) * 1000L);
+                    Message<String> afterAck = consumer.receive(2, TimeUnit.SECONDS);
+                    phase1Pass = (afterAck == null);
                 }
+
+                scope.step(3, 3, "阶段2: 手动 NACK -> 验证消息重新入队并于延迟后再次投递...");
+                String nackBody = "nack-then-requeue-msg";
+                MessageId nackSendId = producer.send(nackBody);
+                scope.send(2, 2, nackSendId, nackBody, "阶段2-发送待NACK消息");
+                Message<String> nackMsg = consumer.receive(8, TimeUnit.SECONDS);
+
+                boolean phase2Pass = false;
+                if (nackMsg != null) {
+                    scope.receive(2, 2, "manual_ack_consumer",
+                            nackMsg.getMessageId(), nackMsg.getValue(), "阶段2-收到待NACK消息(执行NACK)");
+                    consumer.negativeAcknowledge(nackMsg);
+                    log.info(FUNCTION_TEST, "   已手动执行 NACK，等待 {} 秒观察重新入队投递...", nackRedeliveryDelaySec);
+                    Message<String> requeued = consumer.receive(nackRedeliveryDelaySec + 6, TimeUnit.SECONDS);
+                    if (requeued != null && nackBody.equals(requeued.getValue())) {
+                        phase2Pass = true;
+                        consumer.acknowledge(requeued);
+                        scope.receive(2, 2, "manual_ack_consumer",
+                                requeued.getMessageId(), requeued.getValue(), "阶段2-重新入队后成功拉取并最终ACK");
+                    }
+                }
+
+                long duration = scope.elapsedMs();
+                boolean pass = phase1Pass && phase2Pass;
+                String summary = String.format("手动确认验证%s: 阶段1(ACK删除)=%s, 阶段2(NACK重入队)=%s",
+                        pass ? "通过" : "未达预期", phase1Pass, phase2Pass);
+
+                return scope.verdict(pass, summary, "耗时: " + duration + "ms");
+            } finally {
+                TestLogHelper.safeClose(consumer, "ManualConsumer", log, FUNCTION_TEST);
+                TestLogHelper.safeClose(producer, "ManualProducer", log, FUNCTION_TEST);
             }
-
-            long duration = System.currentTimeMillis() - start;
-            boolean pass = phase1Pass && phase2Pass;
-            String summary = String.format("手动确认验证%s: 阶段1(ACK删除)=%s, 阶段2(NACK重入队)=%s",
-                    pass ? "通过" : "未达预期", phase1Pass, phase2Pass);
-
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.17", "手动确认-ACK/NACK机制", pass, summary,
-                    "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.17", "手动确认-ACK/NACK机制", pass, duration);
-        } catch (Exception e) {
-            log.error(FUNCTION_TEST, "手动ACK测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.17", "手动确认-ACK/NACK机制", false,
-                    "执行异常: " + e.getMessage(), null);
-        } finally {
-            TestLogHelper.safeClose(consumer, "ManualConsumer", log, FUNCTION_TEST);
-            TestLogHelper.safeClose(producer, "ManualProducer", log, FUNCTION_TEST);
-        }
+        });
     }
 }

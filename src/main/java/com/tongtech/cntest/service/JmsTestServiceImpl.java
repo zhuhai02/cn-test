@@ -6,7 +6,8 @@ import com.tongtech.cntest.runner.annotation.CaseCategory;
 import com.tongtech.cntest.runner.annotation.Param;
 import com.tongtech.cntest.runner.annotation.TestCase;
 import com.tongtech.cntest.service.api.JmsTestService;
-import com.tongtech.cntest.utils.TestLogHelper;
+import com.tongtech.cntest.utils.CaseTemplate;
+import com.tongtech.cntest.utils.WaitHelper;
 import jakarta.jms.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -18,7 +19,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.BooleanSupplier;
 
 /**
  * JMS 规范用例。每个用例自建 Connection / JMSContext，用例结束后关闭；参数全部来自 {@link CaseParams}。
@@ -50,15 +50,6 @@ public class JmsTestServiceImpl implements JmsTestService {
         return new TlqcnConnectionFactory(connectionProperties(brokerServiceUrl, webServiceUrl));
     }
 
-    /** 轮询等待直到条件满足或超时 */
-    private static boolean await(BooleanSupplier condition, long timeoutMs) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + timeoutMs;
-        while (!condition.getAsBoolean() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(100);
-        }
-        return condition.getAsBoolean();
-    }
-
     private static void closeQuietly(AutoCloseable closeable, String name) {
         if (closeable != null) {
             try {
@@ -75,6 +66,22 @@ public class JmsTestServiceImpl implements JmsTestService {
         return tm;
     }
 
+    /** 点对点 / 广播通用：在 listener 中按批次指纹计数，非本批次消息忽略 */
+    private static MessageListener countingListener(CaseTemplate.Scope scope, String consumerName, String batchTag,
+            int expected, AtomicInteger counter) {
+        return message -> {
+            try {
+                TextMessage textMessage = (TextMessage) message;
+                if (batchTag.equals(textMessage.getStringProperty("batchTag"))) {
+                    int c = counter.incrementAndGet();
+                    scope.receive(c, expected, consumerName, textMessage.getJMSMessageID(), textMessage.getText(), "tag=" + batchTag);
+                }
+            } catch (JMSException e) {
+                log.error(PROTOCOL_TEST, "{} 消息消费失败", consumerName, e);
+            }
+        };
+    }
+
     @Override
     @TestCase(key = "jms2P2PTest", name = "JMS 2.0 点对点 (P2P Queue)", category = CaseCategory.JMS, poc = "POC 4.10",
             desc = "JMSContext 简化 API 点对点队列收发", switchKey = "enabled-jms2-p2p-test", params = {
@@ -87,61 +94,40 @@ public class JmsTestServiceImpl implements JmsTestService {
         String webServiceUrl = p.getString("webServiceUrl", "");
         String topic = p.getString("topic", "");
         int msgNum = p.getInt("msgNum", 0);
-        long start = System.currentTimeMillis();
-        TestLogHelper.logCaseStart(log, PROTOCOL_TEST, "JMS-3", "JMS2.0协议-点对点Queue", "jms2P2PTest", p.asMap());
+        CaseTemplate.run(log, PROTOCOL_TEST, "JMS-3", "JMS2.0协议-点对点Queue", "jms2P2PTest", p.asMap(), scope -> {
+            JMSContext context = null;
+            JMSConsumer consumer = null;
+            try {
+                context = factory(brokerServiceUrl, webServiceUrl).createContext();
+                Queue queue = context.createQueue(topic);
+                String batchTag = "jms2_p2p_" + Long.toHexString(System.nanoTime());
+                AtomicInteger recvCount = new AtomicInteger(0);
+                consumer = context.createConsumer(queue);
+                consumer.setMessageListener(countingListener(scope, "Jms2P2PConsumer", batchTag, msgNum, recvCount));
 
-        JMSContext context = null;
-        JMSConsumer consumer = null;
-        try {
-            context = factory(brokerServiceUrl, webServiceUrl).createContext();
-            Queue queue = context.createQueue(topic);
-            String batchTag = "jms2_p2p_" + Long.toHexString(System.nanoTime());
-
-            AtomicInteger recvCount = new AtomicInteger(0);
-            consumer = context.createConsumer(queue);
-            consumer.setMessageListener(message -> {
-                try {
-                    TextMessage textMessage = (TextMessage) message;
-                    if (batchTag.equals(textMessage.getStringProperty("batchTag"))) {
-                        int c = recvCount.incrementAndGet();
-                        TestLogHelper.logReceive(log, PROTOCOL_TEST, c, msgNum, "Jms2P2PConsumer",
-                                textMessage.getJMSMessageID(), textMessage.getText(), "tag=" + batchTag);
-                    }
-                } catch (JMSException e) {
-                    log.error(PROTOCOL_TEST, "Jms2.0协议点对点消息消费失败，topic：<{}>", topic, e);
+                scope.step(1, 2, "发送 " + msgNum + " 条 JMS 2.0 点对点消息...");
+                JMSProducer producer = context.createProducer();
+                for (int i = 0; i < msgNum; i++) {
+                    String msg = "Jms协议消息，num:" + i + ",time:" + System.currentTimeMillis();
+                    TextMessage tm = context.createTextMessage(msg);
+                    tm.setStringProperty("batchTag", batchTag);
+                    producer.send(queue, tm);
+                    scope.send(i + 1, msgNum, tm.getJMSMessageID(), msg, "JMS2点对点");
+                    Thread.sleep(SEND_INTERVAL_MS);
                 }
-            });
 
-            TestLogHelper.logStep(log, PROTOCOL_TEST, 1, 2, "发送 " + msgNum + " 条 JMS 2.0 点对点消息...");
-            JMSProducer producer = context.createProducer();
-            for (int i = 0; i < msgNum; i++) {
-                String msg = "Jms协议消息，num:" + i + ",time:" + System.currentTimeMillis();
-                TextMessage tm = context.createTextMessage(msg);
-                tm.setStringProperty("batchTag", batchTag);
-                producer.send(queue, tm);
-                TestLogHelper.logSend(log, PROTOCOL_TEST, i + 1, msgNum, tm.getJMSMessageID(), msg, "JMS2点对点");
-                Thread.sleep(SEND_INTERVAL_MS);
+                scope.step(2, 2, "等待接收并核验消费数...");
+                boolean completed = WaitHelper.await(() -> recvCount.get() >= msgNum, CONSUME_TIMEOUT_MS);
+
+                boolean pass = msgNum > 0 && recvCount.get() >= msgNum;
+                String summary = String.format("JMS2.0点对点验证%s: 发送=%d, 成功消费=%d",
+                        pass ? "通过" : "未达预期", msgNum, recvCount.get());
+                return scope.verdict(pass, summary, "耗时: " + scope.elapsedMs() + "ms, 等待完成=" + completed);
+            } finally {
+                closeQuietly(consumer, "JMSConsumer");
+                closeQuietly(context, "JMSContext");
             }
-
-            TestLogHelper.logStep(log, PROTOCOL_TEST, 2, 2, "等待接收并核验消费数...");
-            boolean completed = await(() -> recvCount.get() >= msgNum, CONSUME_TIMEOUT_MS);
-
-            long duration = System.currentTimeMillis() - start;
-            boolean pass = msgNum > 0 && recvCount.get() >= msgNum;
-            String summary = String.format("JMS2.0点对点验证%s: 发送=%d, 成功消费=%d",
-                    pass ? "通过" : "未达预期", msgNum, recvCount.get());
-
-            TestLogHelper.logVerdict(log, PROTOCOL_TEST, "JMS-3", "JMS2.0协议-点对点Queue", pass, summary,
-                    "耗时: " + duration + "ms, 等待完成=" + completed);
-            TestLogHelper.logCaseEnd(log, PROTOCOL_TEST, "JMS-3", "JMS2.0协议-点对点Queue", pass, duration);
-        } catch (Exception e) {
-            log.error(PROTOCOL_TEST, "Jms协议点对点测试失败，topic：<{}>", topic, e);
-            TestLogHelper.logVerdict(log, PROTOCOL_TEST, "JMS-3", "JMS2.0协议-点对点Queue", false,
-                    "执行异常: " + e, null);
-        } finally {
-            closeQuietly(consumer, "JMSConsumer");
-            closeQuietly(context, "JMSContext");
-        }
+        });
     }
 
     @Override
@@ -156,63 +142,40 @@ public class JmsTestServiceImpl implements JmsTestService {
         String webServiceUrl = p.getString("webServiceUrl", "");
         String topic = p.getString("topic", "");
         int msgNum = p.getInt("msgNum", 0);
-        long start = System.currentTimeMillis();
-        TestLogHelper.logCaseStart(log, PROTOCOL_TEST, "JMS-1", "JMS1.1协议-点对点Queue", "jms1P2PTest", p.asMap());
+        CaseTemplate.run(log, PROTOCOL_TEST, "JMS-1", "JMS1.1协议-点对点Queue", "jms1P2PTest", p.asMap(), scope -> {
+            Connection connection = null;
+            try {
+                connection = factory(brokerServiceUrl, webServiceUrl).createConnection();
+                connection.start();
+                Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+                Queue queue = session.createQueue(topic);
+                String batchTag = "jms1_p2p_" + Long.toHexString(System.nanoTime());
+                AtomicInteger recvCount = new AtomicInteger(0);
+                MessageConsumer consumer = session.createConsumer(queue);
+                consumer.setMessageListener(countingListener(scope, "Jms1P2PConsumer", batchTag, msgNum, recvCount));
 
-        Connection connection = null;
-        try {
-            connection = factory(brokerServiceUrl, webServiceUrl).createConnection();
-            connection.start();
-
-            Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
-            Queue queue = session.createQueue(topic);
-            String batchTag = "jms1_p2p_" + Long.toHexString(System.nanoTime());
-
-            AtomicInteger recvCount = new AtomicInteger(0);
-            MessageConsumer consumer = session.createConsumer(queue);
-            consumer.setMessageListener(message -> {
-                try {
-                    TextMessage textMessage = (TextMessage) message;
-                    if (batchTag.equals(textMessage.getStringProperty("batchTag"))) {
-                        int c = recvCount.incrementAndGet();
-                        TestLogHelper.logReceive(log, PROTOCOL_TEST, c, msgNum, "Jms1P2PConsumer",
-                                textMessage.getJMSMessageID(), textMessage.getText(), "tag=" + batchTag);
-                    }
-                } catch (JMSException e) {
-                    log.error(PROTOCOL_TEST, "Jms1.1协议点对点消息消费失败，topic：<{}>", topic, e);
+                scope.step(1, 2, "发送 " + msgNum + " 条 JMS 1.1 点对点消息...");
+                MessageProducer producer = session.createProducer(queue);
+                producer.setDeliveryMode(DeliveryMode.PERSISTENT);
+                for (int i = 0; i < msgNum; i++) {
+                    String msg = "Jms协议消息，num:" + i + ",time:" + System.currentTimeMillis();
+                    TextMessage textMessage = textMessage(session, msg, batchTag);
+                    producer.send(textMessage);
+                    scope.send(i + 1, msgNum, textMessage.getJMSMessageID(), msg, "JMS1.1点对点");
+                    Thread.sleep(SEND_INTERVAL_MS);
                 }
-            });
 
-            TestLogHelper.logStep(log, PROTOCOL_TEST, 1, 2, "发送 " + msgNum + " 条 JMS 1.1 点对点消息...");
-            MessageProducer producer = session.createProducer(queue);
-            producer.setDeliveryMode(DeliveryMode.PERSISTENT);
+                scope.step(2, 2, "等待接收并核验消费数...");
+                boolean completed = WaitHelper.await(() -> recvCount.get() >= msgNum, CONSUME_TIMEOUT_MS);
 
-            for (int i = 0; i < msgNum; i++) {
-                String msg = "Jms协议消息，num:" + i + ",time:" + System.currentTimeMillis();
-                TextMessage textMessage = textMessage(session, msg, batchTag);
-                producer.send(textMessage);
-                TestLogHelper.logSend(log, PROTOCOL_TEST, i + 1, msgNum, textMessage.getJMSMessageID(), msg, "JMS1.1点对点");
-                Thread.sleep(SEND_INTERVAL_MS);
+                boolean pass = msgNum > 0 && recvCount.get() >= msgNum;
+                String summary = String.format("JMS1.1点对点验证%s: 发送=%d, 成功消费=%d",
+                        pass ? "通过" : "未达预期", msgNum, recvCount.get());
+                return scope.verdict(pass, summary, "耗时: " + scope.elapsedMs() + "ms, 等待完成=" + completed);
+            } finally {
+                closeQuietly(connection, "Connection");
             }
-
-            TestLogHelper.logStep(log, PROTOCOL_TEST, 2, 2, "等待接收并核验消费数...");
-            boolean completed = await(() -> recvCount.get() >= msgNum, CONSUME_TIMEOUT_MS);
-
-            long duration = System.currentTimeMillis() - start;
-            boolean pass = msgNum > 0 && recvCount.get() >= msgNum;
-            String summary = String.format("JMS1.1点对点验证%s: 发送=%d, 成功消费=%d",
-                    pass ? "通过" : "未达预期", msgNum, recvCount.get());
-
-            TestLogHelper.logVerdict(log, PROTOCOL_TEST, "JMS-1", "JMS1.1协议-点对点Queue", pass, summary,
-                    "耗时: " + duration + "ms, 等待完成=" + completed);
-            TestLogHelper.logCaseEnd(log, PROTOCOL_TEST, "JMS-1", "JMS1.1协议-点对点Queue", pass, duration);
-        } catch (Exception e) {
-            log.error(PROTOCOL_TEST, "Jms1.1协议点对点测试失败，topic：<{}>", topic, e);
-            TestLogHelper.logVerdict(log, PROTOCOL_TEST, "JMS-1", "JMS1.1协议-点对点Queue", false,
-                    "执行异常: " + e, null);
-        } finally {
-            closeQuietly(connection, "Connection");
-        }
+        });
     }
 
     @Override
@@ -227,87 +190,52 @@ public class JmsTestServiceImpl implements JmsTestService {
         String webServiceUrl = p.getString("webServiceUrl", "");
         String topic = p.getString("topic", "");
         int msgNum = p.getInt("msgNum", 0);
-        long start = System.currentTimeMillis();
         long tsSuffix = System.currentTimeMillis() % 1000000;
         Map<String, Object> params = new LinkedHashMap<>(p.asMap());
         params.put("subscriber1", "jms1_sub1_" + tsSuffix);
         params.put("subscriber2", "jms1_sub2_" + tsSuffix);
-        TestLogHelper.logCaseStart(log, PROTOCOL_TEST, "JMS-2", "JMS1.1协议-双订阅者广播Topic", "jms1PubSubTest", params);
+        CaseTemplate.run(log, PROTOCOL_TEST, "JMS-2", "JMS1.1协议-双订阅者广播Topic", "jms1PubSubTest", params, scope -> {
+            Connection connection = null;
+            AtomicInteger recvCount1 = new AtomicInteger(0);
+            AtomicInteger recvCount2 = new AtomicInteger(0);
+            try {
+                connection = factory(brokerServiceUrl, webServiceUrl).createConnection();
+                connection.start();
+                Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+                Topic topicObj = session.createTopic(topic);
+                String batchTag = "jms1_pubsub_" + Long.toHexString(System.nanoTime());
 
-        Connection connection = null;
-        AtomicInteger recvCount1 = new AtomicInteger(0);
-        AtomicInteger recvCount2 = new AtomicInteger(0);
+                scope.step(1, 3, "注册 2 个独立 Topic 订阅者并验证广播分发...");
+                MessageConsumer consumer1 = session.createConsumer(topicObj);
+                consumer1.setMessageListener(countingListener(scope, "Jms1Subscriber_1", batchTag, msgNum, recvCount1));
+                MessageConsumer consumer2 = session.createConsumer(topicObj);
+                consumer2.setMessageListener(countingListener(scope, "Jms1Subscriber_2", batchTag, msgNum, recvCount2));
 
-        try {
-            connection = factory(brokerServiceUrl, webServiceUrl).createConnection();
-            connection.start();
-
-            Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
-            Topic topicObj = session.createTopic(topic);
-            String batchTag = "jms1_pubsub_" + Long.toHexString(System.nanoTime());
-
-            TestLogHelper.logStep(log, PROTOCOL_TEST, 1, 3, "注册 2 个独立 Topic 订阅者并验证广播分发...");
-            MessageConsumer consumer1 = session.createConsumer(topicObj);
-            consumer1.setMessageListener(message -> {
-                try {
-                    TextMessage textMessage = (TextMessage) message;
-                    if (batchTag.equals(textMessage.getStringProperty("batchTag"))) {
-                        int c = recvCount1.incrementAndGet();
-                        TestLogHelper.logReceive(log, PROTOCOL_TEST, c, msgNum, "Jms1Subscriber_1",
-                                textMessage.getJMSMessageID(), textMessage.getText(), "sub=1");
-                    }
-                } catch (JMSException e) {
-                    log.error(PROTOCOL_TEST, "Jms1.1订阅者1消费失败", e);
+                scope.step(2, 3, "向 Topic 发布 " + msgNum + " 条广播消息...");
+                MessageProducer producer = session.createProducer(topicObj);
+                producer.setDeliveryMode(DeliveryMode.PERSISTENT);
+                for (int i = 0; i < msgNum; i++) {
+                    String msg = "JMS1.1广播消息，num:" + i + ",time:" + System.currentTimeMillis();
+                    TextMessage textMessage = textMessage(session, msg, batchTag);
+                    producer.send(textMessage);
+                    scope.send(i + 1, msgNum, textMessage.getJMSMessageID(), msg, "JMS1.1发布广播");
+                    Thread.sleep(SEND_INTERVAL_MS);
                 }
-            });
 
-            MessageConsumer consumer2 = session.createConsumer(topicObj);
-            consumer2.setMessageListener(message -> {
-                try {
-                    TextMessage textMessage = (TextMessage) message;
-                    if (batchTag.equals(textMessage.getStringProperty("batchTag"))) {
-                        int c = recvCount2.incrementAndGet();
-                        TestLogHelper.logReceive(log, PROTOCOL_TEST, c, msgNum, "Jms1Subscriber_2",
-                                textMessage.getJMSMessageID(), textMessage.getText(), "sub=2");
-                    }
-                } catch (JMSException e) {
-                    log.error(PROTOCOL_TEST, "Jms1.1订阅者2消费失败", e);
-                }
-            });
+                scope.step(3, 3, "等待两个独立订阅者均完成全量消费并核验广播系数...");
+                boolean completed = WaitHelper.await(() -> recvCount1.get() >= msgNum && recvCount2.get() >= msgNum,
+                        CONSUME_TIMEOUT_MS);
 
-            TestLogHelper.logStep(log, PROTOCOL_TEST, 2, 3, "向 Topic 发布 " + msgNum + " 条广播消息...");
-            MessageProducer producer = session.createProducer(topicObj);
-            producer.setDeliveryMode(DeliveryMode.PERSISTENT);
-
-            for (int i = 0; i < msgNum; i++) {
-                String msg = "JMS1.1广播消息，num:" + i + ",time:" + System.currentTimeMillis();
-                TextMessage textMessage = textMessage(session, msg, batchTag);
-                producer.send(textMessage);
-                TestLogHelper.logSend(log, PROTOCOL_TEST, i + 1, msgNum, textMessage.getJMSMessageID(), msg, "JMS1.1发布广播");
-                Thread.sleep(SEND_INTERVAL_MS);
+                int c1 = recvCount1.get();
+                int c2 = recvCount2.get();
+                boolean pass = msgNum > 0 && c1 >= msgNum && c2 >= msgNum;
+                String summary = String.format("JMS1.1发布订阅验证%s: 发送=%d条, 订阅者1接收=%d条, 订阅者2接收=%d条 (总消费=%d条, 广播系数=%.1fX)",
+                        pass ? "通过" : "未达预期", msgNum, c1, c2, c1 + c2, msgNum > 0 ? (double) (c1 + c2) / msgNum : 1.0);
+                return scope.verdict(pass, summary, "耗时: " + scope.elapsedMs() + "ms, 等待完成=" + completed);
+            } finally {
+                closeQuietly(connection, "Connection");
             }
-
-            TestLogHelper.logStep(log, PROTOCOL_TEST, 3, 3, "等待两个独立订阅者均完成全量消费并核验广播系数...");
-            boolean completed = await(() -> recvCount1.get() >= msgNum && recvCount2.get() >= msgNum, CONSUME_TIMEOUT_MS);
-
-            long duration = System.currentTimeMillis() - start;
-            int c1 = recvCount1.get();
-            int c2 = recvCount2.get();
-            int total = c1 + c2;
-            boolean pass = msgNum > 0 && c1 >= msgNum && c2 >= msgNum;
-            String summary = String.format("JMS1.1发布订阅验证%s: 发送=%d条, 订阅者1接收=%d条, 订阅者2接收=%d条 (总消费=%d条, 广播系数=%.1fX)",
-                    pass ? "通过" : "未达预期", msgNum, c1, c2, total, msgNum > 0 ? (double) total / msgNum : 1.0);
-
-            TestLogHelper.logVerdict(log, PROTOCOL_TEST, "JMS-2", "JMS1.1协议-双订阅者广播Topic", pass, summary,
-                    "耗时: " + duration + "ms, 等待完成=" + completed);
-            TestLogHelper.logCaseEnd(log, PROTOCOL_TEST, "JMS-2", "JMS1.1协议-双订阅者广播Topic", pass, duration);
-        } catch (Exception e) {
-            log.error(PROTOCOL_TEST, "Jms1.1协议发布订阅测试失败，topic：<{}>", topic, e);
-            TestLogHelper.logVerdict(log, PROTOCOL_TEST, "JMS-2", "JMS1.1协议-双订阅者广播Topic", false,
-                    "执行异常: " + e, null);
-        } finally {
-            closeQuietly(connection, "Connection");
-        }
+        });
     }
 
     @Override
@@ -322,85 +250,52 @@ public class JmsTestServiceImpl implements JmsTestService {
         String webServiceUrl = p.getString("webServiceUrl", "");
         String topic = p.getString("topic", "");
         int msgNum = p.getInt("msgNum", 0);
-        long start = System.currentTimeMillis();
         Map<String, Object> params = new LinkedHashMap<>(p.asMap());
         params.put("subscriber1", "jms2_sub1_" + (System.currentTimeMillis() % 1000000));
         params.put("subscriber2", "jms2_sub2_" + (System.currentTimeMillis() % 1000000));
-        TestLogHelper.logCaseStart(log, PROTOCOL_TEST, "JMS-4", "JMS2.0协议-双订阅者广播Topic", "jms2PubSubTest", params);
+        CaseTemplate.run(log, PROTOCOL_TEST, "JMS-4", "JMS2.0协议-双订阅者广播Topic", "jms2PubSubTest", params, scope -> {
+            JMSContext context = null;
+            JMSConsumer consumer1 = null;
+            JMSConsumer consumer2 = null;
+            AtomicInteger recvCount1 = new AtomicInteger(0);
+            AtomicInteger recvCount2 = new AtomicInteger(0);
+            try {
+                context = factory(brokerServiceUrl, webServiceUrl).createContext();
+                Topic topicObj = context.createTopic(topic);
+                String batchTag = "jms2_pubsub_" + Long.toHexString(System.nanoTime());
 
-        JMSContext context = null;
-        JMSConsumer consumer1 = null;
-        JMSConsumer consumer2 = null;
-        AtomicInteger recvCount1 = new AtomicInteger(0);
-        AtomicInteger recvCount2 = new AtomicInteger(0);
+                scope.step(1, 3, "注册 2 个 JMS 2.0 独立 Topic 订阅者并验证广播...");
+                consumer1 = context.createConsumer(topicObj);
+                consumer1.setMessageListener(countingListener(scope, "Jms2Subscriber_1", batchTag, msgNum, recvCount1));
+                consumer2 = context.createConsumer(topicObj);
+                consumer2.setMessageListener(countingListener(scope, "Jms2Subscriber_2", batchTag, msgNum, recvCount2));
 
-        try {
-            context = factory(brokerServiceUrl, webServiceUrl).createContext();
-            Topic topicObj = context.createTopic(topic);
-            String batchTag = "jms2_pubsub_" + Long.toHexString(System.nanoTime());
-
-            TestLogHelper.logStep(log, PROTOCOL_TEST, 1, 3, "注册 2 个 JMS 2.0 独立 Topic 订阅者并验证广播...");
-            consumer1 = context.createConsumer(topicObj);
-            consumer1.setMessageListener(message -> {
-                try {
-                    TextMessage textMessage = (TextMessage) message;
-                    if (batchTag.equals(textMessage.getStringProperty("batchTag"))) {
-                        int c = recvCount1.incrementAndGet();
-                        TestLogHelper.logReceive(log, PROTOCOL_TEST, c, msgNum, "Jms2Subscriber_1",
-                                textMessage.getJMSMessageID(), textMessage.getText(), "sub=1");
-                    }
-                } catch (JMSException e) {
-                    log.error(PROTOCOL_TEST, "Jms2.0订阅者1消费失败", e);
+                scope.step(2, 3, "向 Topic 发布 " + msgNum + " 条 JMS 2.0 广播消息...");
+                JMSProducer producer = context.createProducer();
+                for (int i = 0; i < msgNum; i++) {
+                    String msg = "JMS2.0广播消息，num:" + i + ",time:" + System.currentTimeMillis();
+                    TextMessage tm = context.createTextMessage(msg);
+                    tm.setStringProperty("batchTag", batchTag);
+                    producer.send(topicObj, tm);
+                    scope.send(i + 1, msgNum, tm.getJMSMessageID(), msg, "JMS2.0发布广播");
+                    Thread.sleep(SEND_INTERVAL_MS);
                 }
-            });
 
-            consumer2 = context.createConsumer(topicObj);
-            consumer2.setMessageListener(message -> {
-                try {
-                    TextMessage textMessage = (TextMessage) message;
-                    if (batchTag.equals(textMessage.getStringProperty("batchTag"))) {
-                        int c = recvCount2.incrementAndGet();
-                        TestLogHelper.logReceive(log, PROTOCOL_TEST, c, msgNum, "Jms2Subscriber_2",
-                                textMessage.getJMSMessageID(), textMessage.getText(), "sub=2");
-                    }
-                } catch (JMSException e) {
-                    log.error(PROTOCOL_TEST, "Jms2.0订阅者2消费失败", e);
-                }
-            });
+                scope.step(3, 3, "等待两个订阅者均完成消费并核验广播系数...");
+                boolean completed = WaitHelper.await(() -> recvCount1.get() >= msgNum && recvCount2.get() >= msgNum,
+                        CONSUME_TIMEOUT_MS);
 
-            TestLogHelper.logStep(log, PROTOCOL_TEST, 2, 3, "向 Topic 发布 " + msgNum + " 条 JMS 2.0 广播消息...");
-            JMSProducer producer = context.createProducer();
-            for (int i = 0; i < msgNum; i++) {
-                String msg = "JMS2.0广播消息，num:" + i + ",time:" + System.currentTimeMillis();
-                TextMessage tm = context.createTextMessage(msg);
-                tm.setStringProperty("batchTag", batchTag);
-                producer.send(topicObj, tm);
-                TestLogHelper.logSend(log, PROTOCOL_TEST, i + 1, msgNum, tm.getJMSMessageID(), msg, "JMS2.0发布广播");
-                Thread.sleep(SEND_INTERVAL_MS);
+                int c1 = recvCount1.get();
+                int c2 = recvCount2.get();
+                boolean pass = msgNum > 0 && c1 >= msgNum && c2 >= msgNum;
+                String summary = String.format("JMS2.0发布订阅验证%s: 发送=%d条, 订阅者1接收=%d条, 订阅者2接收=%d条 (总消费=%d条, 广播系数=%.1fX)",
+                        pass ? "通过" : "未达预期", msgNum, c1, c2, c1 + c2, msgNum > 0 ? (double) (c1 + c2) / msgNum : 1.0);
+                return scope.verdict(pass, summary, "耗时: " + scope.elapsedMs() + "ms, 等待完成=" + completed);
+            } finally {
+                closeQuietly(consumer1, "JMSConsumer1");
+                closeQuietly(consumer2, "JMSConsumer2");
+                closeQuietly(context, "JMSContext");
             }
-
-            TestLogHelper.logStep(log, PROTOCOL_TEST, 3, 3, "等待两个订阅者均完成消费并核验广播系数...");
-            boolean completed = await(() -> recvCount1.get() >= msgNum && recvCount2.get() >= msgNum, CONSUME_TIMEOUT_MS);
-
-            long duration = System.currentTimeMillis() - start;
-            int c1 = recvCount1.get();
-            int c2 = recvCount2.get();
-            int total = c1 + c2;
-            boolean pass = msgNum > 0 && c1 >= msgNum && c2 >= msgNum;
-            String summary = String.format("JMS2.0发布订阅验证%s: 发送=%d条, 订阅者1接收=%d条, 订阅者2接收=%d条 (总消费=%d条, 广播系数=%.1fX)",
-                    pass ? "通过" : "未达预期", msgNum, c1, c2, total, msgNum > 0 ? (double) total / msgNum : 1.0);
-
-            TestLogHelper.logVerdict(log, PROTOCOL_TEST, "JMS-4", "JMS2.0协议-双订阅者广播Topic", pass, summary,
-                    "耗时: " + duration + "ms, 等待完成=" + completed);
-            TestLogHelper.logCaseEnd(log, PROTOCOL_TEST, "JMS-4", "JMS2.0协议-双订阅者广播Topic", pass, duration);
-        } catch (Exception e) {
-            log.error(PROTOCOL_TEST, "Jms2.0协议发布订阅测试失败，topic：<{}>", topic, e);
-            TestLogHelper.logVerdict(log, PROTOCOL_TEST, "JMS-4", "JMS2.0协议-双订阅者广播Topic", false,
-                    "执行异常: " + e, null);
-        } finally {
-            closeQuietly(consumer1, "JMSConsumer1");
-            closeQuietly(consumer2, "JMSConsumer2");
-            closeQuietly(context, "JMSContext");
-        }
+        });
     }
 }

@@ -6,7 +6,9 @@ import com.tongtech.cntest.runner.annotation.Param;
 import com.tongtech.cntest.runner.annotation.TestCase;
 import com.tongtech.cntest.utils.PriorityUtil;
 import com.tongtech.cntest.utils.RawFileKeyReader;
+import com.tongtech.cntest.utils.CaseTemplate;
 import com.tongtech.cntest.utils.TestLogHelper;
+import com.tongtech.cntest.utils.WaitHelper;
 import com.tongtech.tlqcn.client.MessageCryptoGm4Consumer;
 import com.tongtech.tlqcn.client.MessageCryptoGm4Producer;
 import com.tongtech.tlqcn.client.admin.TlqcnAdmin;
@@ -57,7 +59,6 @@ public class SubscribeCases extends FunctionTestSupport {
         @Param(key = "consumerNum", cfg = "tlqcn.function-test-config.consumer-num") })
     public void subscribeTypeTest(CaseParams p) {
         prepare(p);
-        long start = System.currentTimeMillis();
         int effectiveConsumerNum = getParamInt("consumerNum", consumerNum > 0 ? consumerNum : 2);
         int count = getParamInt("msgNum", Math.max(msgNum, 10));
         String baseTopic = getParamString("topic", topic);
@@ -68,28 +69,26 @@ public class SubscribeCases extends FunctionTestSupport {
         params.put("consumerNum", effectiveConsumerNum);
         params.put("msgNum", count);
         params.put("subTypes", "Exclusive, Failover, Shared, Key_Shared");
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-5.1", "基础消息模型-多订阅类型", "subscribeTypeTest", params);
+        CaseTemplate.run(log, FUNCTION_TEST, "POC-5.1", "基础消息模型-多订阅类型", "subscribeTypeTest", params, scope -> {
 
-        boolean exPass = subscribeTest(subTypeTopic, "Exclusive_sub", SubscriptionType.Exclusive, effectiveConsumerNum,
-                count);
-        boolean foPass = subscribeTest(subTypeTopic, "Failover_sub", SubscriptionType.Failover, effectiveConsumerNum,
-                count);
-        boolean shPass = subscribeTest(subTypeTopic, "Shared_sub", SubscriptionType.Shared, effectiveConsumerNum,
-                count);
-        boolean ksPass = subscribeTest(subTypeTopic, "Key_Shared_sub", SubscriptionType.Key_Shared,
-                effectiveConsumerNum, count);
+            boolean exPass = subscribeTest(subTypeTopic, "Exclusive_sub", SubscriptionType.Exclusive, effectiveConsumerNum,
+                    count);
+            boolean foPass = subscribeTest(subTypeTopic, "Failover_sub", SubscriptionType.Failover, effectiveConsumerNum,
+                    count);
+            boolean shPass = subscribeTest(subTypeTopic, "Shared_sub", SubscriptionType.Shared, effectiveConsumerNum,
+                    count);
+            boolean ksPass = subscribeTest(subTypeTopic, "Key_Shared_sub", SubscriptionType.Key_Shared,
+                    effectiveConsumerNum, count);
 
-        boolean allPass = exPass && foPass && shPass && ksPass;
-        long duration = System.currentTimeMillis() - start;
-        String summary = String.format("4类订阅模式测试%s: Exclusive=%s, Failover=%s, Shared=%s, Key_Shared=%s",
-                allPass ? "全部通过" : "部分未达预期", exPass, foPass, shPass, ksPass);
-
-        TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.1", "基础消息模型-多订阅类型", allPass, summary,
-                "耗时: " + duration + "ms");
-        TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-5.1", "基础消息模型-多订阅类型", allPass, duration);
+            boolean allPass = exPass && foPass && shPass && ksPass;
+            long duration = scope.elapsedMs();
+            String summary = String.format("4类订阅模式测试%s: Exclusive=%s, Failover=%s, Shared=%s, Key_Shared=%s",
+                    allPass ? "全部通过" : "部分未达预期", exPass, foPass, shPass, ksPass);
+            return scope.verdict(allPass, summary, "耗时: " + duration + "ms");
+        });
     }
 
-    private boolean subscribeTest(String topicName, String subName, SubscriptionType subscriptionType, int consumerNum,
+private boolean subscribeTest(String topicName, String subName, SubscriptionType subscriptionType, int consumerNum,
             int count) {
         clearAndCreateTopic(topicName);
         log.info(FUNCTION_TEST, ">>>>> 开始子项测试: {} 订阅模式 (消费者数: {}, 消息数: {}) <<<<<", subscriptionType, consumerNum,
@@ -141,7 +140,8 @@ public class SubscribeCases extends FunctionTestSupport {
                 }
             }
 
-            Thread.sleep(2000);
+            // 等待已成功订阅的消费者连接就绪（替代固定 2s 等待）
+            consumers.forEach(c -> WaitHelper.awaitSubscriptionReady(log, FUNCTION_TEST, c, 5000));
             producer = createProducer(topicName, Schema.INT64);
 
             for (long i = 0; i < count; i++) {
@@ -181,10 +181,8 @@ public class SubscribeCases extends FunctionTestSupport {
                 }
             }
 
-            long deadline = System.currentTimeMillis() + 8000;
-            while (totalReceived.get() < count && System.currentTimeMillis() < deadline) {
-                Thread.sleep(200);
-            }
+            // 轮询等待全量消费（替代手写 deadline 循环）
+            WaitHelper.await(() -> totalReceived.get() >= count, 8000);
 
             log.info(FUNCTION_TEST, "   [{}] 消费分布统计: {}", subscriptionType, countPerConsumer);
 
@@ -257,7 +255,6 @@ public class SubscribeCases extends FunctionTestSupport {
         @Param(key = "sqlExpr", value = "tag1 IS NOT NULL AND (tag1 IN ('123', '345'))") })
     public void messageFilterTest(CaseParams p) {
         prepare(p);
-        long start = System.currentTimeMillis();
         int filterCount = getParamInt("msgNum", 10);
         String sqlExpr = getParamString("sqlExpr", "tag1 IS NOT NULL AND (tag1 IN ('123', '345'))");
         String baseTopic = getParamString("topic", topic);
@@ -266,18 +263,17 @@ public class SubscribeCases extends FunctionTestSupport {
         params.put("topic", filterTopic);
         params.put("msgNum", filterCount);
         params.put("sqlExpr", sqlExpr);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-5.3 & 5.4", "过滤消费-Tag/SQL92过滤", "messageFilterTest",
-                params);
 
-        clearAndCreateTopic(filterTopic);
-        Consumer<String> tagFilter = null;
-        Consumer<String> sql92Filter = null;
-        Producer<String> producer = null;
-        AtomicInteger tagMatchCount = new AtomicInteger(0);
-        AtomicInteger sql92MatchCount = new AtomicInteger(0);
+        CaseTemplate.run(log, FUNCTION_TEST, "POC-5.3 & 5.4", "过滤消费-Tag/SQL92过滤", "messageFilterTest", params, scope -> {
+            clearAndCreateTopic(filterTopic);
+            Consumer<String> tagFilter = null;
+            Consumer<String> sql92Filter = null;
+            Producer<String> producer = null;
+            AtomicInteger tagMatchCount = new AtomicInteger(0);
+            AtomicInteger sql92MatchCount = new AtomicInteger(0);
 
-        try {
-            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "构建 Tag 与 SQL92 条件过滤器...");
+            try {
+                scope.step(1, 3, "构建 Tag 与 SQL92 条件过滤器...");
             String tag1 = "tag1";
             String tag2 = "tag2";
             List<String> list = Lists.newArrayList("123", "234", "345", "543", "321");
@@ -308,7 +304,7 @@ public class SubscribeCases extends FunctionTestSupport {
                     expectedSqlMatches);
             log.info(FUNCTION_TEST, "   [SQL92过滤器订阅] {}, 期望匹配={}条", sqlExpr, expectedSqlMatches);
 
-            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "循环发送带属性的多样化消息 (共 " + filterCount + " 条)...");
+            scope.step(2, 3, "循环发送带属性的多样化消息 (共 " + filterCount + " 条)...");
             producer = createProducer(filterTopic, Schema.STRING);
 
             for (int i = 0; i < filterCount; i++) {
@@ -323,14 +319,17 @@ public class SubscribeCases extends FunctionTestSupport {
                         .property(tag1, v1)
                         .property(tag2, v2)
                         .send();
-                TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, filterCount, sendId, message,
+                scope.send(i + 1, filterCount, sendId, message,
                         "tag1=" + v1 + ", tag2=" + v2);
             }
 
-            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "验证过滤规则匹配精确度...");
-            Thread.sleep(3000);
+            scope.step(3, 3, "验证过滤规则匹配精确度...");
+            // 等到两类过滤命中数都达到预期或超时（替代固定 3s 等待；若服务端过滤失效，计数不会增长，等待满 8s 后按实际值判定）
+            final int wantTag = expectedTagMatches;
+            final int wantSql = expectedSqlMatches;
+            WaitHelper.await(() -> tagMatchCount.get() >= wantTag && sql92MatchCount.get() >= wantSql, 8000);
 
-            long duration = System.currentTimeMillis() - start;
+            long duration = scope.elapsedMs();
             boolean tagPass = tagMatchCount.get() == expectedTagMatches;
             boolean sqlPass = sql92MatchCount.get() == expectedSqlMatches;
             boolean pass = tagPass && sqlPass;
@@ -339,21 +338,16 @@ public class SubscribeCases extends FunctionTestSupport {
                     pass ? "通过" : "未达预期", tagMatchCount.get(), expectedTagMatches,
                     sql92MatchCount.get(), expectedSqlMatches);
             String detail = String.format("耗时=%dms, Tag精准度=%s, SQL92精准度=%s", duration, tagPass, sqlPass);
-
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.3 & 5.4", "过滤消费-Tag/SQL92过滤", pass, summary, detail);
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-5.3 & 5.4", "过滤消费-Tag/SQL92过滤", pass, duration);
-        } catch (Exception e) {
-            log.error(FUNCTION_TEST, "消息过滤测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.3 & 5.4", "过滤消费-Tag/SQL92过滤", false,
-                    "执行异常: " + e.getMessage(), null);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.3 & 5.4", "过滤消费-Tag/SQL92过滤", false,
-                    "注意是否在broker 开启对应配置: " + "entryFilterNames = entryTagFilter entryFiltersDirectory = interceptors ",
-                    null);
-        } finally {
+            return scope.verdict(pass, summary, detail);
+            } catch (Exception e) {
+            log.warn(FUNCTION_TEST, "注意是否在broker 开启对应配置: entryFilterNames = entryTagFilter entryFiltersDirectory = interceptors");
+            throw e;
+            } finally {
             TestLogHelper.safeClose(tagFilter, "TagFilterConsumer", log, FUNCTION_TEST);
             TestLogHelper.safeClose(sql92Filter, "Sql92FilterConsumer", log, FUNCTION_TEST);
             TestLogHelper.safeClose(producer, "FilterProducer", log, FUNCTION_TEST);
-        }
+            }
+        });
     }
 
     private Consumer<String> filterSubscribe(String topicName, String subName,
@@ -389,7 +383,6 @@ public class SubscribeCases extends FunctionTestSupport {
         @Param(key = "readerCount", value = "3") })
     public void broadcastConsumeTest(CaseParams p) {
         prepare(p);
-        long start = System.currentTimeMillis();
         int readerCount = getParamInt("readerCount", 3);
         int totalMsgs = getParamInt("msgNum", 10);
         String baseTopic = getParamString("topic", topic);
@@ -398,17 +391,17 @@ public class SubscribeCases extends FunctionTestSupport {
         params.put("topic", broadcastTopic);
         params.put("readerCount", readerCount);
         params.put("msgNum", totalMsgs);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-5.2", "广播消费-全量独立消费", "broadcastConsumeTest", params);
+        CaseTemplate.run(log, FUNCTION_TEST, "POC-5.2", "广播消费-全量独立消费", "broadcastConsumeTest", params, scope -> {
 
-        clearAndCreateTopic(broadcastTopic);
-        List<Reader<Long>> readers = new ArrayList<>();
-        Producer<Long> producer = null;
-        AtomicInteger[] readerReceived = new AtomicInteger[readerCount];
-        for (int i = 0; i < readerCount; i++)
+            clearAndCreateTopic(broadcastTopic);
+            List<Reader<Long>> readers = new ArrayList<>();
+            Producer<Long> producer = null;
+            AtomicInteger[] readerReceived = new AtomicInteger[readerCount];
+            for (int i = 0; i < readerCount; i++)
             readerReceived[i] = new AtomicInteger(0);
 
-        try {
-            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "启动 " + readerCount + " 个 Reader 独立监听...");
+            try {
+            scope.step(1, 3, "启动 " + readerCount + " 个 Reader 独立监听...");
             for (int i = 0; i < readerCount; i++) {
                 final int readerIdx = i;
                 Reader<Long> r = tlqcnClient.newReader(Schema.INT64)
@@ -417,7 +410,7 @@ public class SubscribeCases extends FunctionTestSupport {
                         .startMessageId(MessageId.earliest)
                         .readerListener((reader, msg) -> {
                             int c = readerReceived[readerIdx].incrementAndGet();
-                            TestLogHelper.logReceive(log, FUNCTION_TEST, c, totalMsgs, "reader_" + readerIdx,
+                            scope.receive(c, totalMsgs, "reader_" + readerIdx,
                                     msg.getMessageId(), msg.getValue(), "广播全量独立拉取");
                         })
                         .create();
@@ -425,15 +418,16 @@ public class SubscribeCases extends FunctionTestSupport {
             }
 
             Thread.sleep(1000);
-            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "发送 " + totalMsgs + " 条广播消息...");
+            scope.step(2, 3, "发送 " + totalMsgs + " 条广播消息...");
             producer = createProducer(broadcastTopic, Schema.INT64);
             for (long i = 0; i < totalMsgs; i++) {
                 MessageId mid = producer.send(i);
-                TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, totalMsgs, mid, i, "广播发送");
+                scope.send(i + 1, totalMsgs, mid, i, "广播发送");
             }
 
-            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "等待并校验每个 Reader 是否均收到全量 " + totalMsgs + " 条消息...");
-            Thread.sleep(3000);
+            scope.step(3, 3, "等待并校验每个 Reader 是否均收到全量 " + totalMsgs + " 条消息...");
+            // 等到每个 Reader 都收满或超时（替代固定 3s 等待）
+            WaitHelper.await(() -> Arrays.stream(readerReceived).allMatch(c -> c.get() >= totalMsgs), 8000);
 
             boolean allMatch = true;
             StringBuilder sb = new StringBuilder();
@@ -444,21 +438,17 @@ public class SubscribeCases extends FunctionTestSupport {
                     allMatch = false;
             }
 
-            long duration = System.currentTimeMillis() - start;
+            long duration = scope.elapsedMs();
             String summary = String.format("广播消费验证%s: 各节点消费分布: %s", allMatch ? "通过" : "未达预期", sb);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.2", "广播消费-全量独立消费", allMatch, summary,
+            return scope.verdict(allMatch, summary,
                     "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-5.2", "广播消费-全量独立消费", allMatch, duration);
-        } catch (Exception e) {
-            log.error(FUNCTION_TEST, "广播消费测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.2", "广播消费-全量独立消费", false,
-                    "执行异常: " + e.getMessage(), null);
-        } finally {
+            } finally {
             for (Reader<Long> r : readers) {
                 TestLogHelper.safeClose(r, "Reader", log, FUNCTION_TEST);
             }
             TestLogHelper.safeClose(producer, "BroadcastProducer", log, FUNCTION_TEST);
-        }
+            }
+        });
     }
 
     // ====================================================================================
@@ -470,7 +460,6 @@ public class SubscribeCases extends FunctionTestSupport {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic") })
     public void autoDeleteSubTest(CaseParams p) {
         prepare(p);
-        long start = System.currentTimeMillis();
         String baseTopic = getParamString("topic", topic);
         String autoDeleteTopic = baseTopic + (baseTopic.endsWith("_auto_delete_sub") ? "" : "_auto_delete_sub");
         final String nonDurableSub = "auto_delete_nondurable_sub";
@@ -479,74 +468,71 @@ public class SubscribeCases extends FunctionTestSupport {
         params.put("topic", autoDeleteTopic);
         params.put("nonDurableSub", nonDurableSub);
         params.put("durableSub", durableSub);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.18", "动态订阅-自动删除订阅", "autoDeleteSubTest", params);
+        CaseTemplate.run(log, FUNCTION_TEST, "POC-3.18", "动态订阅-自动删除订阅", "autoDeleteSubTest", params, scope -> {
 
-        clearAndCreateTopic(autoDeleteTopic);
-        Consumer<String> ndConsumer = null;
-        Consumer<String> dConsumer = null;
-        try {
-            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 2, "阶段1: NonDurable 订阅，最后消费者断开后自动删除...");
-            ndConsumer = tlqcnClient.newConsumer(Schema.STRING)
-                    .topic(autoDeleteTopic)
-                    .consumerName("auto_delete_nd_cons")
-                    .subscriptionName(nonDurableSub)
-                    .subscriptionType(SubscriptionType.Exclusive)
-                    .subscriptionMode(SubscriptionMode.NonDurable)
-                    .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
-                    .subscribe();
-
-            Thread.sleep(1500);
-            ndConsumer.close();
-            ndConsumer = null;
-            log.info(FUNCTION_TEST, "已关闭 NonDurable 消费者，等待订阅自动清除...");
-            Thread.sleep(2500);
-
-            List<String> subsAfterNdClose = tlqcnAdmin.topics().getSubscriptions(autoDeleteTopic);
-            boolean phase1Pass = (subsAfterNdClose == null || !subsAfterNdClose.contains(nonDurableSub));
-            log.info(FUNCTION_TEST, "NonDurable 消费者关闭后订阅列表: {}, 自动删除判定: {}", subsAfterNdClose, phase1Pass);
-
-            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 2, "阶段2: Durable 订阅对照组，消费者断开后仍然持久保留...");
-            dConsumer = tlqcnClient.newConsumer(Schema.STRING)
-                    .topic(autoDeleteTopic)
-                    .consumerName("auto_delete_d_cons")
-                    .subscriptionName(durableSub)
-                    .subscriptionType(SubscriptionType.Exclusive)
-                    .subscriptionMode(SubscriptionMode.Durable)
-                    .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
-                    .subscribe();
-
-            Thread.sleep(1500);
-            dConsumer.close();
-            dConsumer = null;
-            log.info(FUNCTION_TEST, "已关闭 Durable 消费者，检查持久订阅保留状态...");
-            Thread.sleep(2500);
-
-            List<String> subsAfterDClose = tlqcnAdmin.topics().getSubscriptions(autoDeleteTopic);
-            boolean phase2Pass = (subsAfterDClose != null && subsAfterDClose.contains(durableSub));
-            log.info(FUNCTION_TEST, "Durable 消费者关闭后订阅列表: {}, 持久保留判定: {}", subsAfterDClose, phase2Pass);
-
-            // 清理
+            clearAndCreateTopic(autoDeleteTopic);
+            Consumer<String> ndConsumer = null;
+            Consumer<String> dConsumer = null;
             try {
-                tlqcnAdmin.topics().deleteSubscription(autoDeleteTopic, durableSub, true);
-            } catch (Exception ignored) {
+                scope.step(1, 2, "阶段1: NonDurable 订阅，最后消费者断开后自动删除...");
+                ndConsumer = tlqcnClient.newConsumer(Schema.STRING)
+                        .topic(autoDeleteTopic)
+                        .consumerName("auto_delete_nd_cons")
+                        .subscriptionName(nonDurableSub)
+                        .subscriptionType(SubscriptionType.Exclusive)
+                        .subscriptionMode(SubscriptionMode.NonDurable)
+                        .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                        .subscribe();
+
+                WaitHelper.awaitSubscriptionReady(log, FUNCTION_TEST, ndConsumer, 5000);
+                ndConsumer.close();
+                ndConsumer = null;
+                log.info(FUNCTION_TEST, "已关闭 NonDurable 消费者，等待订阅自动清除...");
+                WaitHelper.awaitSubscriptionGone(tlqcnAdmin, autoDeleteTopic, nonDurableSub, 5000);
+
+                List<String> subsAfterNdClose = tlqcnAdmin.topics().getSubscriptions(autoDeleteTopic);
+                boolean phase1Pass = (subsAfterNdClose == null || !subsAfterNdClose.contains(nonDurableSub));
+                log.info(FUNCTION_TEST, "NonDurable 消费者关闭后订阅列表: {}, 自动删除判定: {}", subsAfterNdClose, phase1Pass);
+
+                scope.step(2, 2, "阶段2: Durable 订阅对照组，消费者断开后仍然持久保留...");
+                dConsumer = tlqcnClient.newConsumer(Schema.STRING)
+                        .topic(autoDeleteTopic)
+                        .consumerName("auto_delete_d_cons")
+                        .subscriptionName(durableSub)
+                        .subscriptionType(SubscriptionType.Exclusive)
+                        .subscriptionMode(SubscriptionMode.Durable)
+                        .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                        .subscribe();
+
+                WaitHelper.awaitSubscriptionReady(log, FUNCTION_TEST, dConsumer, 5000);
+                dConsumer.close();
+                dConsumer = null;
+                log.info(FUNCTION_TEST, "已关闭 Durable 消费者，检查持久订阅保留状态...");
+                // 持久订阅断开后应继续保留：观察 2.5s 确认不会被延迟自动清除
+                Thread.sleep(2500);
+
+                List<String> subsAfterDClose = tlqcnAdmin.topics().getSubscriptions(autoDeleteTopic);
+                boolean phase2Pass = (subsAfterDClose != null && subsAfterDClose.contains(durableSub));
+                log.info(FUNCTION_TEST, "Durable 消费者关闭后订阅列表: {}, 持久保留判定: {}", subsAfterDClose, phase2Pass);
+
+                // 清理
+                try {
+                    tlqcnAdmin.topics().deleteSubscription(autoDeleteTopic, durableSub, true);
+                } catch (Exception ignored) {
+                }
+
+                long duration = scope.elapsedMs();
+                boolean pass = phase1Pass && phase2Pass;
+                String summary = String.format("自动删除订阅验证%s: NonDurable自动删除=%s, Durable持久保留=%s",
+                        pass ? "通过" : "未达预期", phase1Pass, phase2Pass);
+
+                return scope.verdict(pass, summary,
+                        "耗时: " + duration + "ms");
+            } finally {
+                TestLogHelper.safeClose(ndConsumer, "NdConsumer", log, FUNCTION_TEST);
+                TestLogHelper.safeClose(dConsumer, "DConsumer", log, FUNCTION_TEST);
             }
-
-            long duration = System.currentTimeMillis() - start;
-            boolean pass = phase1Pass && phase2Pass;
-            String summary = String.format("自动删除订阅验证%s: NonDurable自动删除=%s, Durable持久保留=%s",
-                    pass ? "通过" : "未达预期", phase1Pass, phase2Pass);
-
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.18", "动态订阅-自动删除订阅", pass, summary,
-                    "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.18", "动态订阅-自动删除订阅", pass, duration);
-        } catch (Exception e) {
-            log.error(FUNCTION_TEST, "自动删除订阅测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.18", "动态订阅-自动删除订阅", false,
-                    "执行异常: " + e.getMessage(), null);
-        } finally {
-            TestLogHelper.safeClose(ndConsumer, "NdConsumer", log, FUNCTION_TEST);
-            TestLogHelper.safeClose(dConsumer, "DConsumer", log, FUNCTION_TEST);
-        }
+        });
     }
 
     public Map<String, Object> subscribeTypeParams() {

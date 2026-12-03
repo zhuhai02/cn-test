@@ -4,6 +4,7 @@ import com.tongtech.cntest.config.TlqcnProperties;
 import com.tongtech.cntest.runner.annotation.CaseCategory;
 import com.tongtech.cntest.runner.annotation.Param;
 import com.tongtech.cntest.runner.annotation.TestCase;
+import com.tongtech.cntest.utils.CaseTemplate;
 import com.tongtech.cntest.utils.PriorityUtil;
 import com.tongtech.cntest.utils.RawFileKeyReader;
 import com.tongtech.cntest.utils.TestLogHelper;
@@ -55,7 +56,6 @@ public class FailoverCases extends FunctionTestSupport {
         @Param(key = "msgNum", cfg = "tlqcn.function-test-config.msg-num", fallback = "10", positive = true) })
     public void failoverTest(CaseParams p) {
         prepare(p);
-        long start = System.currentTimeMillis();
         int sendCount = getParamInt("msgNum", 5);
         String baseTopic = getParamString("topic", topic);
         String failoverTopic = baseTopic + (baseTopic.endsWith("_failover") ? "" : "_failover");
@@ -75,182 +75,172 @@ public class FailoverCases extends FunctionTestSupport {
         params.put("msgNum", sendCount);
         params.put("primary", primaryUrl);
         params.put("secondary", secondaryUrl);
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-5.1", "容灾切换-主备集群Failover", "failoverTest", params);
 
-        Producer<Long> primaryProducer = null;
-        Consumer<Long> primaryConsumer = null;
-        Producer<Long> secondaryProducer = null;
-        Consumer<Long> secondaryConsumer = null;
-        TlqcnClient failoverClient = null;
-        ServiceUrlProvider failover = null;
+        CaseTemplate.run(log, FUNCTION_TEST, "POC-5.1", "容灾切换-主备集群Failover", "failoverTest", params, scope -> {
+            Producer<Long> primaryProducer = null;
+            Consumer<Long> primaryConsumer = null;
+            Producer<Long> secondaryProducer = null;
+            Consumer<Long> secondaryConsumer = null;
+            TlqcnClient failoverClient = null;
+            ServiceUrlProvider failover = null;
 
-        try {
-            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 4, "构建主备集群 AutoClusterFailover 故障感知提供者并探活主备节点...");
-            if (primaryUrl == null || primaryUrl.isBlank()) {
-                log.warn(FUNCTION_TEST, "未配置 primaryUrl，跳过容灾测试");
-                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.1", "容灾切换-主备集群Failover", false,
-                        "未配置primary-url", null);
-                return;
-            }
+            try {
+                scope.step(1, 4, "构建主备集群 AutoClusterFailover 故障感知提供者并探活主备节点...");
+                if (primaryUrl == null || primaryUrl.isBlank()) {
+                    log.warn(FUNCTION_TEST, "未配置 primaryUrl，跳过容灾测试");
+                    return scope.fail("未配置primary-url", null);
+                }
 
-            boolean primaryAlive = testSocketConnect(primaryUrl);
-            boolean secondaryAlive = (secondaryUrl != null && !secondaryUrl.isBlank())
-                    && testSocketConnect(secondaryUrl);
-            log.info(FUNCTION_TEST, "主集群<{}>探活状态: {}, 备集群<{}>探活状态: {}",
-                    primaryUrl, primaryAlive ? "正常在线" : "连接失败",
-                    secondaryUrl, secondaryAlive ? "正常在线" : "不可达/未配置");
+                boolean primaryAlive = testSocketConnect(primaryUrl);
+                boolean secondaryAlive = (secondaryUrl != null && !secondaryUrl.isBlank())
+                        && testSocketConnect(secondaryUrl);
+                log.info(FUNCTION_TEST, "主集群<{}>探活状态: {}, 备集群<{}>探活状态: {}",
+                        primaryUrl, primaryAlive ? "正常在线" : "连接失败",
+                        secondaryUrl, secondaryAlive ? "正常在线" : "不可达/未配置");
 
-            if (!primaryAlive) {
-                TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.1", "容灾切换-主备集群Failover", false,
-                        "主集群不可达: " + primaryUrl, null);
-                return;
-            }
+                if (!primaryAlive) {
+                    return scope.fail("主集群不可达: " + primaryUrl, null);
+                }
 
-            List<String> secondaries = (secondaryUrl != null && !secondaryUrl.isBlank()) ? List.of(secondaryUrl)
-                    : Collections.emptyList();
-            // 切换参数取自 yml: tlqcn.client.failover-config.{delay,switch-back-delay,check-interval}
-            TlqcnProperties.FailoverConfig fc = tlqcnProperties.getClient() != null
-                    ? tlqcnProperties.getClient().getFailoverConfig()
-                    : null;
-            long failoverDelaySec = (fc != null && fc.getDelay() > 0) ? fc.getDelay() : 5L;
-            long switchBackDelaySec = (fc != null && fc.getSwitchBackDelay() > 0) ? fc.getSwitchBackDelay() : 15L;
-            long checkIntervalMs = (fc != null && fc.getCheckInterval() > 0) ? fc.getCheckInterval() : 1000L;
-            failover = AutoClusterFailover.builder()
-                    .primary(primaryUrl)
-                    .secondary(secondaries)
-                    .failoverDelay(failoverDelaySec, TimeUnit.SECONDS)
-                    .switchBackDelay(switchBackDelaySec, TimeUnit.SECONDS)
-                    .checkInterval(checkIntervalMs, TimeUnit.MILLISECONDS)
-                    .build();
+                List<String> secondaries = (secondaryUrl != null && !secondaryUrl.isBlank()) ? List.of(secondaryUrl)
+                        : Collections.emptyList();
+                // 切换参数取自 yml: tlqcn.client.failover-config.{delay,switch-back-delay,check-interval}
+                TlqcnProperties.FailoverConfig fc = tlqcnProperties.getClient() != null
+                        ? tlqcnProperties.getClient().getFailoverConfig()
+                        : null;
+                long failoverDelaySec = (fc != null && fc.getDelay() > 0) ? fc.getDelay() : 5L;
+                long switchBackDelaySec = (fc != null && fc.getSwitchBackDelay() > 0) ? fc.getSwitchBackDelay() : 15L;
+                long checkIntervalMs = (fc != null && fc.getCheckInterval() > 0) ? fc.getCheckInterval() : 1000L;
+                failover = AutoClusterFailover.builder()
+                        .primary(primaryUrl)
+                        .secondary(secondaries)
+                        .failoverDelay(failoverDelaySec, TimeUnit.SECONDS)
+                        .switchBackDelay(switchBackDelaySec, TimeUnit.SECONDS)
+                        .checkInterval(checkIntervalMs, TimeUnit.MILLISECONDS)
+                        .build();
 
-            failoverClient = TlqcnClient.builder().serviceUrlProvider(failover).build();
-            failover.initialize(failoverClient);
-            log.info(FUNCTION_TEST, "AutoClusterFailover 初始化成功，当前初始活跃集群: {}", failover.getServiceUrl());
+                failoverClient = TlqcnClient.builder().serviceUrlProvider(failover).build();
+                failover.initialize(failoverClient);
+                log.info(FUNCTION_TEST, "AutoClusterFailover 初始化成功，当前初始活跃集群: {}", failover.getServiceUrl());
 
-            // 阶段 2: 主集群基准收发验证
-            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 4, "阶段1: 主集群通信基准验证 (发送 " + sendCount + " 条)...");
-            clearAndCreateTopic(failoverTopic);
-            AtomicInteger primaryReceived = new AtomicInteger(0);
+                // 阶段 2: 主集群基准收发验证
+                scope.step(2, 4, "阶段1: 主集群通信基准验证 (发送 " + sendCount + " 条)...");
+                clearAndCreateTopic(failoverTopic);
+                AtomicInteger primaryReceived = new AtomicInteger(0);
 
-            primaryConsumer = failoverClient.newConsumer(Schema.INT64)
-                    .topic(failoverTopic)
-                    .subscriptionType(SubscriptionType.Shared)
-                    .subscriptionName("failoverSub")
-                    .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
-                    .messageListener((c, msg) -> {
-                        int curr = primaryReceived.incrementAndGet();
-                        TestLogHelper.logReceive(log, FUNCTION_TEST, curr, sendCount, "Primary_failoverSub",
-                                msg.getMessageId(), msg.getValue(), "主集群接收确认");
-                        try {
-                            c.acknowledge(msg);
-                        } catch (TlqcnClientException ignored) {
+                primaryConsumer = failoverClient.newConsumer(Schema.INT64)
+                        .topic(failoverTopic)
+                        .subscriptionType(SubscriptionType.Shared)
+                        .subscriptionName("failoverSub")
+                        .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                        .messageListener((c, msg) -> {
+                            int curr = primaryReceived.incrementAndGet();
+                            scope.receive(curr, sendCount, "Primary_failoverSub",
+                                    msg.getMessageId(), msg.getValue(), "主集群接收确认");
+                            try {
+                                c.acknowledge(msg);
+                            } catch (TlqcnClientException ignored) {
+                            }
+                        })
+                        .subscribe();
+
+                primaryProducer = failoverClient.newProducer(Schema.INT64).topic(failoverTopic).create();
+                for (long i = 0; i < sendCount; i++) {
+                    MessageId mid = primaryProducer.send(i);
+                    scope.send(i + 1, sendCount, mid, i, "主集群发送");
+                }
+
+                long deadline = System.currentTimeMillis() + 8000;
+                while (primaryReceived.get() < sendCount && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(200);
+                }
+                boolean primaryPass = primaryReceived.get() == sendCount;
+                log.info(FUNCTION_TEST, "主集群阶段收发验证: 发送={}, 接收={}, 判定={}", sendCount, primaryReceived.get(), primaryPass);
+
+                // 阶段 3: 容灾故障切换演练
+                scope.step(3, 4, "阶段2: 容灾故障切换演练 (切换至备集群验证)...");
+                boolean secondaryPass = false;
+                boolean failoverSwitchPass = false;
+
+                if (secondaryAlive) {
+                    log.info(FUNCTION_TEST, "   [触发Failover] 执行 AutoClusterFailover 故障切换至备集群<{}>...", secondaryUrl);
+                    switchFailoverServiceUrl(failover, secondaryUrl);
+                    String activeAfterSwitch = failover.getServiceUrl();
+                    failoverSwitchPass = Objects.equals(secondaryUrl, activeAfterSwitch);
+                    log.info(FUNCTION_TEST, "   [切换确认] 活跃集群已变更为: {}, 切换成功={}", activeAfterSwitch, failoverSwitchPass);
+
+                    AtomicInteger secondaryReceived = new AtomicInteger(0);
+                    String failoverSecTopic = failoverTopic + "_sec";
+                    clearAndCreateTopic(failoverSecTopic);
+                    try {
+                        secondaryConsumer = failoverClient.newConsumer(Schema.INT64)
+                                .topic(failoverSecTopic)
+                                .subscriptionType(SubscriptionType.Shared)
+                                .subscriptionName("failoverSecSub")
+                                .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                                .messageListener((c, msg) -> {
+                                    int curr = secondaryReceived.incrementAndGet();
+                                    scope.receive(curr, sendCount, "Secondary_failoverSub",
+                                            msg.getMessageId(), msg.getValue(), "备集群接管后接收确认");
+                                    try {
+                                        c.acknowledge(msg);
+                                    } catch (TlqcnClientException ignored) {
+                                    }
+                                })
+                                .subscribe();
+
+                        secondaryProducer = failoverClient.newProducer(Schema.INT64).topic(failoverSecTopic).create();
+                        for (long i = 0; i < sendCount; i++) {
+                            MessageId mid = secondaryProducer.send(100L + i);
+                            scope.send(i + 1, sendCount, mid, 100L + i, "备集群故障接管发送");
                         }
-                    })
-                    .subscribe();
 
-            primaryProducer = failoverClient.newProducer(Schema.INT64).topic(failoverTopic).create();
-            for (long i = 0; i < sendCount; i++) {
-                MessageId mid = primaryProducer.send(i);
-                TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, sendCount, mid, i, "主集群发送");
-            }
-
-            long deadline = System.currentTimeMillis() + 8000;
-            while (primaryReceived.get() < sendCount && System.currentTimeMillis() < deadline) {
-                Thread.sleep(200);
-            }
-            boolean primaryPass = primaryReceived.get() == sendCount;
-            log.info(FUNCTION_TEST, "主集群阶段收发验证: 发送={}, 接收={}, 判定={}", sendCount, primaryReceived.get(), primaryPass);
-
-            // 阶段 3: 容灾故障切换演练
-            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 4, "阶段2: 容灾故障切换演练 (切换至备集群验证)...");
-            boolean secondaryPass = false;
-            boolean failoverSwitchPass = false;
-
-            if (secondaryAlive) {
-                log.info(FUNCTION_TEST, "   [触发Failover] 执行 AutoClusterFailover 故障切换至备集群<{}>...", secondaryUrl);
-                switchFailoverServiceUrl(failover, secondaryUrl);
-                String activeAfterSwitch = failover.getServiceUrl();
-                failoverSwitchPass = Objects.equals(secondaryUrl, activeAfterSwitch);
-                log.info(FUNCTION_TEST, "   [切换确认] 活跃集群已变更为: {}, 切换成功={}", activeAfterSwitch, failoverSwitchPass);
-
-                AtomicInteger secondaryReceived = new AtomicInteger(0);
-                String failoverSecTopic = failoverTopic + "_sec";
-                clearAndCreateTopic(failoverSecTopic);
-                try {
-                    secondaryConsumer = failoverClient.newConsumer(Schema.INT64)
-                            .topic(failoverSecTopic)
-                            .subscriptionType(SubscriptionType.Shared)
-                            .subscriptionName("failoverSecSub")
-                            .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
-                            .messageListener((c, msg) -> {
-                                int curr = secondaryReceived.incrementAndGet();
-                                TestLogHelper.logReceive(log, FUNCTION_TEST, curr, sendCount, "Secondary_failoverSub",
-                                        msg.getMessageId(), msg.getValue(), "备集群接管后接收确认");
-                                try {
-                                    c.acknowledge(msg);
-                                } catch (TlqcnClientException ignored) {
-                                }
-                            })
-                            .subscribe();
-
-                    secondaryProducer = failoverClient.newProducer(Schema.INT64).topic(failoverSecTopic).create();
-                    for (long i = 0; i < sendCount; i++) {
-                        MessageId mid = secondaryProducer.send(100L + i);
-                        TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, sendCount, mid, 100L + i, "备集群故障接管发送");
+                        long secDeadline = System.currentTimeMillis() + 8000;
+                        while (secondaryReceived.get() < sendCount && System.currentTimeMillis() < secDeadline) {
+                            Thread.sleep(200);
+                        }
+                        secondaryPass = secondaryReceived.get() == sendCount;
+                        log.info(FUNCTION_TEST, "备集群故障接管收发验证: 发送={}, 接收={}, 判定={}",
+                                sendCount, secondaryReceived.get(), secondaryPass);
+                    } catch (Exception secEx) {
+                        log.error(FUNCTION_TEST, "备集群接管通信异常: {}", secEx.getMessage());
                     }
 
-                    long secDeadline = System.currentTimeMillis() + 8000;
-                    while (secondaryReceived.get() < sendCount && System.currentTimeMillis() < secDeadline) {
-                        Thread.sleep(200);
+                    // 阶段 4: 容灾恢复切回主集群
+                    scope.step(4, 4, "阶段3: 容灾恢复演练 (切回主集群)...");
+                    switchFailoverServiceUrl(failover, primaryUrl);
+                    log.info(FUNCTION_TEST, "   [恢复切回] 已切回主集群，当前活跃集群: {}", failover.getServiceUrl());
+                } else {
+                    scope.step(4, 4, "阶段3: 备集群离线/未配置，无法完成跨节点故障转移演练...");
+                    log.warn(FUNCTION_TEST, "备集群<{}>不可达，未能完成跨集群切换通信", secondaryUrl);
+                }
+
+                long duration = scope.elapsedMs();
+                boolean pass = primaryPass && (secondaryAlive ? (failoverSwitchPass && secondaryPass) : false);
+                String summary;
+                if (secondaryAlive) {
+                    summary = String.format("主备容灾切换验证%s: 主节点收发=%d/%d, 备节点接管收发=%d/%d, 故障转移判定=%s",
+                            pass ? "通过" : "未达预期", primaryReceived.get(), sendCount,
+                            secondaryPass ? sendCount : 0, sendCount, pass ? "成功" : "失败");
+                } else {
+                    summary = String.format("主备容灾切换验证未达预期: 主集群基准收发正常(%d/%d)，但备集群<%s>离线不可达，无法完成故障切换演练",
+                            primaryReceived.get(), sendCount, secondaryUrl);
+                }
+                return scope.verdict(pass, summary, "耗时: " + duration + "ms");
+            } finally {
+                TestLogHelper.safeClose(primaryProducer, "PrimaryProducer", log, FUNCTION_TEST);
+                TestLogHelper.safeClose(primaryConsumer, "PrimaryConsumer", log, FUNCTION_TEST);
+                TestLogHelper.safeClose(secondaryProducer, "SecondaryProducer", log, FUNCTION_TEST);
+                TestLogHelper.safeClose(secondaryConsumer, "SecondaryConsumer", log, FUNCTION_TEST);
+                TestLogHelper.safeClose(failoverClient, "FailoverClient", log, FUNCTION_TEST);
+                if (failover != null) {
+                    try {
+                        failover.close();
+                    } catch (Exception ignored) {
                     }
-                    secondaryPass = secondaryReceived.get() == sendCount;
-                    log.info(FUNCTION_TEST, "备集群故障接管收发验证: 发送={}, 接收={}, 判定={}",
-                            sendCount, secondaryReceived.get(), secondaryPass);
-                } catch (Exception secEx) {
-                    log.error(FUNCTION_TEST, "备集群接管通信异常: {}", secEx.getMessage());
-                }
-
-                // 阶段 4: 容灾恢复切回主集群
-                TestLogHelper.logStep(log, FUNCTION_TEST, 4, 4, "阶段3: 容灾恢复演练 (切回主集群)...");
-                switchFailoverServiceUrl(failover, primaryUrl);
-                log.info(FUNCTION_TEST, "   [恢复切回] 已切回主集群，当前活跃集群: {}", failover.getServiceUrl());
-            } else {
-                TestLogHelper.logStep(log, FUNCTION_TEST, 4, 4, "阶段3: 备集群离线/未配置，无法完成跨节点故障转移演练...");
-                log.warn(FUNCTION_TEST, "备集群<{}>不可达，未能完成跨集群切换通信", secondaryUrl);
-            }
-
-            long duration = System.currentTimeMillis() - start;
-            boolean pass = primaryPass && (secondaryAlive ? (failoverSwitchPass && secondaryPass) : false);
-            String summary;
-            if (secondaryAlive) {
-                summary = String.format("主备容灾切换验证%s: 主节点收发=%d/%d, 备节点接管收发=%d/%d, 故障转移判定=%s",
-                        pass ? "通过" : "未达预期", primaryReceived.get(), sendCount,
-                        secondaryPass ? sendCount : 0, sendCount, pass ? "成功" : "失败");
-            } else {
-                summary = String.format("主备容灾切换验证未达预期: 主集群基准收发正常(%d/%d)，但备集群<%s>离线不可达，无法完成故障切换演练",
-                        primaryReceived.get(), sendCount, secondaryUrl);
-            }
-
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.1", "容灾切换-主备集群Failover", pass, summary,
-                    "耗时: " + duration + "ms");
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-5.1", "容灾切换-主备集群Failover", pass, duration);
-        } catch (Exception e) {
-            log.error(FUNCTION_TEST, "容灾测试异常", e);
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-5.1", "容灾切换-主备集群Failover", false,
-                    "执行异常: " + e.getMessage(), null);
-        } finally {
-            TestLogHelper.safeClose(primaryProducer, "PrimaryProducer", log, FUNCTION_TEST);
-            TestLogHelper.safeClose(primaryConsumer, "PrimaryConsumer", log, FUNCTION_TEST);
-            TestLogHelper.safeClose(secondaryProducer, "SecondaryProducer", log, FUNCTION_TEST);
-            TestLogHelper.safeClose(secondaryConsumer, "SecondaryConsumer", log, FUNCTION_TEST);
-            TestLogHelper.safeClose(failoverClient, "FailoverClient", log, FUNCTION_TEST);
-            if (failover != null) {
-                try {
-                    failover.close();
-                } catch (Exception ignored) {
                 }
             }
-        }
+        });
     }
 
     private void switchFailoverServiceUrl(ServiceUrlProvider provider, String targetUrl) {

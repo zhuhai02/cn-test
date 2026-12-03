@@ -59,6 +59,16 @@ public class TestLogHelper {
         return ctx != null ? ctx : FALLBACK_CONTEXT.get();
     }
 
+    /** 当前绑定的判定上下文（可能为 null）；供模板校验判定是否仍属于发起它的用例 */
+    public static CaseContext boundContext() {
+        return BOUND_CONTEXT.get();
+    }
+
+    /** 判定上下文是否仍是当前绑定的那个（被看门狗熔断后调度器会绑定下一个用例，旧用例迟到的判定不应写入新上下文） */
+    public static boolean isCurrentContext(CaseContext ctx) {
+        return ctx != null && BOUND_CONTEXT.get() == ctx;
+    }
+
     /**
      * 当前上下文聚合判定（全部 AND）；无判定返回 null
      */

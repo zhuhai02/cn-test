@@ -11,6 +11,8 @@ import com.tongtech.tlqcn.client.api.TlqcnClient;
 import com.tongtech.tlqcn.client.api.TlqcnClientException;
 import com.tongtech.tlqcn.client.api.transaction.Transaction;
 import com.tongtech.cntest.config.TlqcnProperties;
+import com.tongtech.cntest.utils.CaseContext;
+import com.tongtech.cntest.utils.CaseTemplate;
 import com.tongtech.cntest.utils.PaddingDecimalFormat;
 import com.tongtech.cntest.utils.TestLogHelper;
 
@@ -166,6 +168,45 @@ public abstract class PerfMetricsSupport {
     protected void logPerfCaseEnd(String caseCode, String caseName, boolean pass, long durationMs) {
         TestLogHelper.logCaseEnd(producerLog, PERF_PRODUCER_TEST, caseCode, caseName, pass, durationMs);
         TestLogHelper.logCaseEnd(consumerLog, PERF_CONSUMER_TEST, caseCode, caseName, pass, durationMs);
+    }
+
+    /** 性能用例体：返回本次判定；抛出异常视为执行失败 */
+    @FunctionalInterface
+    protected interface PerfBody {
+        CaseTemplate.Verdict run() throws Exception;
+    }
+
+    /**
+     * 性能用例模板：与 {@link CaseTemplate} 相同的"开始横幅 → 用例体 → 判定 → 结束横幅 → 异常兜底"语义，
+     * 但横幅与判定同时写入生产/消费两份专属日志。用例体内部继续使用 {@link #logPerfStep} 记录步骤。
+     */
+    protected void runPerfCase(String caseCode, String caseName, String methodName, Map<String, Object> params,
+            PerfBody body) {
+        long start = System.currentTimeMillis();
+        // 与 CaseTemplate 相同的迟到判定守卫：用例被看门狗熔断后，迟到的判定不能写入下一个用例的上下文
+        CaseContext owner = TestLogHelper.boundContext();
+        logPerfCaseStart(caseCode, caseName, methodName, params);
+        CaseTemplate.Verdict verdict;
+        try {
+            verdict = body.run();
+            if (verdict == null) {
+                verdict = CaseTemplate.Verdict.fail("用例体未返回判定（疑似逻辑缺陷）", null);
+            }
+        } catch (Throwable e) {
+            producerLog.error(PERF_PRODUCER_TEST, "{} 用例执行异常", caseName, e);
+            consumerLog.error(PERF_CONSUMER_TEST, "{} 用例执行异常", caseName, e);
+            verdict = CaseTemplate.Verdict.fail("执行异常: " + e, null);
+        }
+        if (owner != null && !TestLogHelper.isCurrentContext(owner)) {
+            producerLog.warn(PERF_PRODUCER_TEST, "{} 已结束（可能被看门狗熔断），忽略迟到的判定: {} | {}", caseName,
+                    verdict.pass() ? "PASS" : "FAIL", verdict.summary());
+            consumerLog.warn(PERF_CONSUMER_TEST, "{} 已结束（可能被看门狗熔断），忽略迟到的判定: {} | {}", caseName,
+                    verdict.pass() ? "PASS" : "FAIL", verdict.summary());
+            return;
+        }
+        long duration = System.currentTimeMillis() - start;
+        logPerfVerdict(caseCode, caseName, verdict.pass(), verdict.summary(), verdict.detail());
+        logPerfCaseEnd(caseCode, caseName, verdict.pass(), duration);
     }
 
 }

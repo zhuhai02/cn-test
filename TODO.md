@@ -1,20 +1,31 @@
 # cn-test 待办与状态
 
-> 更新时间：2026-12-01　基线：`76e34de` + 本次未提交改动（3 个用例修复 + 协议地址）
+> 更新时间：2026-12-04　基线：`3b00707`（已推送 `origin/dev-ht`）+ 本地 3 个提交 `074bd7b` / `ad283e2` / docs（尚未推送，见「一」）
 
 ## 一、当前状态结论
 
-**工具本身正常。** 全量 48 用例连集群：首轮 34/13/1；修复 3 个用例缺陷并更正 Kafka/AMQP 地址后，10 个复跑用例 8 过。剩余失败全部指向服务端行为，待 TLQ-CN 侧确认。
+**工具本身正常，共 49 个用例。** 最近一次全量连 136 集群复跑（2026-12-03，迁模板后）：function 26 过 / 1 跳过（桩）/ 3 环境问题 / 1 进程消失（backpressureTest）；perf 3 过 / 1 环境问题。剩余失败全部指向服务端行为或环境，待 TLQ-CN 侧确认。
 
 | 项 | 结果 |
 |---|---|
-| `mvn -o package` | 通过（`target/cn-test-0.0.1.jar`，含 29 个单测全绿） |
-| 用例等价性（重构前 vs 后） | 48/48 一致 |
-| 全量 run-batch 48（runId 20261201-141116-001） | 34 SUCCESS / 13 FAILED / 1 SKIPPED |
-| 修复后复跑 10（runId 20261201-144850-001） | 8 SUCCESS / 2 FAILED（均为服务端行为） |
-| 工作区 | 4 个文件修改 + 1 个新测试 + 本文件，**未提交** |
+| `mvn -o -q test` | 通过（37 个单测全绿，含用例注册一致性/排序校验） |
+| 全量 run-batch（2026-12-03，136 集群） | function 26 SUCCESS / 1 SKIPPED / 3 FAILED（环境）/ 1 进程消失；perf 3 SUCCESS / 1 FAILED（环境） |
+| 本轮改动复跑（2026-12-04，136 集群） | messageSeekTest 6/6 过（seekIndex 1/3/5、msgNum 6/10）、messageCompressionTest 4 种算法全过、subscribeTypeTest 6 条与 30 条×3 消费者均过 |
+| 工作区 | 本轮改动已提交为 3 个本地提交（`074bd7b` / `ad283e2` / docs），**尚未推送**；仅剩 `application.yml` 的本地改动未提交（136 地址、界面切过的用例开关） |
 
-### 本轮改动（未提交）
+### 本轮改动（2026-12-04，已提交未推送）
+
+| 文件 | 改动 |
+|---|---|
+| `BasicSendCases.java` | 新增 `messageCompressionTest`（消息压缩传输）：同一批 20 条×4KB 可压缩消息分别用不压缩 / 压缩（默认 LZ4，可选 ZLIB/ZSTD/SNAPPY）发送到对照主题，读取 Broker 主题统计 `bytesInCounter`，断言"内容逐条一致"且"压缩后入站字节 ≤ 1/minRatio（默认 2.0）"。136 集群实测：不压缩 82660B；LZ4 2669B（31.0x）、ZLIB 2808B（29.4x）、ZSTD 2592B（31.9x）、SNAPPY 6018B（13.7x） |
+| `SubscribeCases.java` | `subscribeTypeTest` 的 Shared 子项补"按 MessageId 去重后条数 = 投递总数 = 发送数"，真正断言"同一条消息只被其中一个消费者消费"（原断言 `totalReceived >= count`，重复投递也会通过）。实测 30 条×3 消费者：投递 30、去重 30 |
+| `SeekAndOrderCases.java` | `messageSeekTest` 在按位点回溯之后增加**按时间戳回溯**：`resetCursor(topic, sub, publishTime[目标消息])`，断言回溯首条 = 目标（或其后一条）、严格保序、后续消息完整重投。为此生产者改用关闭 batching 的 `createDelayProducer`（每条消息独占一个 entry，批消息会以整个 entry 为回溯粒度），时间目标取消息元数据里的 `publishTime`（不受测试机与 Broker 时钟偏差影响）。**实测注意**：回溯前必须等客户端的"分组确认"（毫秒级延迟批量发送）送达 Broker 并处理完，否则 `resetCursor` 与迟到的 ACK 竞争，重投会漏最后一条甚至全部不重投（加 500ms 结算等待后 6/6 稳定） |
+| `application.yml`、`TlqcnProperties.java` | 新增开关 `enabled-message-compression-test` 与对应字段 `enabledMessageCompressionTest`。yml 里另有本地把 `service-url` / `service-http-url` 指到 136 集群的改动（以及界面切过的用例开关），未提交、保留在工作区 |
+| `README.md` | 4.1 用例清单同步；第 10 节「新增一个用例」改为模板写法 |
+| `TestCaseDescriptor.java`、`TestCaseRegistrationConsistencyTest.java` | 注册一致性校验补充"开关键 / 参数 cfg 路径必须能解析到 `TlqcnProperties` 的 Java 字段" |
+| `TestCase.java`、`TestCaseMeta.java`、`TestCaseRegistry.java` + 9 个 function 用例类、`README.md` | 用例前端排列顺序按上次对话的 20 项功能覆盖检查清单重排：`@TestCase` 新增 `order`，注册表排序改为 分类 → order → key（`/api/test/cases` 顺序即页签卡片顺序，也是全选执行的调度顺序）。FUNCTION 页签前 18 个 = 清单顺序（同步/异步发送 10/20、广播 30、订阅模式 40、压缩 50、回溯 60、重试 70、过滤 80、TTL 90、死信 100、顺序 110/120、延时/定时 130/140、优先级 150、断线重连 160、国密 170/180），清单之外的 11 个扩展用例排在其后（200–300）；协议/压测页签未设 order，仍按 key 字母序。单测新增"同分类 order 不重复""排序遵循 order→key""FUNCTION 前 18 个与清单一致"三条校验 |
+
+### 历史改动（2026-12-01，已提交）
 
 | 文件 | 改动 |
 |---|---|
@@ -24,7 +35,7 @@
 | `TtlDelayCasesTest.java` | 新增，覆盖 `parseDelayLevel` |
 | `application.yml` | Kafka `→ 10.10.22.133:9292`，AMQP `→ 10.10.22.133:5682`，MQTT `→ tcp://10.10.22.133:5684`（原均为 10.10.83.85） |
 
-### 修复后复跑结果
+### 历史复跑结果（2026-12-01）
 
 | 用例 | 修复前 | 修复后 | 说明 |
 |---|---|---|---|
@@ -61,7 +72,7 @@
 ### P1
 1. 向 TLQ-CN 侧确认 A-2（属性过滤）、A-3（AMQP 默认交换机）；确认后决定修环境重跑还是用例降级为"仅度量"/POC 清单标注。延迟消息（A-1）为时钟不同步，测试机校时后重跑即可。
 2. 真实容灾切换验证（failoverTest 目前只验证主备各自收发，未真正让主节点下线）。
-3. 提交本轮改动（建议 `fix(cases): ...` 与 `chore(config): ...` 分两个 commit）。
+3. ~~提交本轮改动（建议 `fix(cases): ...` 与 `chore(config): ...` 分两个 commit）~~ 已完成（2026-12-03 提交并推送 `2b6b090`、`3b00707`）。
 4. 环境确认：136 集群 broker 返回 "Transactions are not enabled"，transactionTest / transactionRollbackTest 在 `enableTransaction(true).build()` 阶段阻塞至看门狗熔断；需服务端开启事务或换集群复跑。
 5. backpressureTest（msgSize=32KB、60s 高压生产）在 smoke JVM 中运行约 2s 后进程直接消失（无 hs_err、stderr 为空），需单独排查是内存压力还是客户端 native 崩溃。
 

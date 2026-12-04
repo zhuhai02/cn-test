@@ -88,12 +88,35 @@ cn-test/
 
 ### 4.1 TLQ-CN 原生功能测试 (`service/function/`)
 按主题拆分为 9 个 `@Component` 用例类（`BasicSendCases`、`SubscribeCases`、`SeekAndOrderCases`、`TtlDelayCases`、`RetryAckCases`、`GmCases`、`TransactionCases`、`FailoverCases`、`LimitsCases`），共享抽象基类 `FunctionTestSupport`（客户端/管理端、配置→运行参数、topic 清理）。用例方法签名统一为 `void xxx(CaseParams p)`，首句 `prepare(p)` 读取生效参数，**不再修改共享配置对象**。
-1. **基础消息收发**：同步发送、异步回调发送、单向发送、批量发送。
-2. **消费与订阅模型**：订阅类型（`Exclusive` / `Shared` / `Failover` / `Key_Shared`）、广播消费、手动 ACK/NACK、无活跃连接非持久订阅自动删除。
-3. **高级消息特性**：属性过滤、Seek 回溯、TTL、死信队列、消费者重试、延迟/多档延时并发、定时消息、分区顺序、顺序消息失败重试、优先级队列、幂等、分布式事务与回滚。
+1. **基础消息收发**：同步发送、异步回调发送、单向发送、批量发送、消息压缩传输 (`messageCompressionTest`：同一批消息对比"不压缩 / 压缩"的 Broker 入站字节，并校验消费端内容逐条一致；算法可选 LZ4 / ZLIB / ZSTD / SNAPPY)。
+2. **消费与订阅模型**：订阅类型（`Exclusive` / `Shared` / `Failover` / `Key_Shared`；Shared 子项按 MessageId 去重断言每条消息只被其中一个消费者消费）、广播消费、手动 ACK/NACK、无活跃连接非持久订阅自动删除。
+3. **高级消息特性**：属性过滤、按位点（MessageId）与时间戳 Seek 回溯、TTL、死信队列、消费者重试、延迟/多档延时并发、定时消息、分区顺序、顺序消息失败重试、优先级队列、幂等、分布式事务与回滚。
 4. **安全与国密**：SM2/SM4 消息体加解密 (`gmMessageTest`)；`gmTlsTest` **当前为桩实现，记为 SKIPPED**，需配置 `tlqcn+ssl` 服务地址与国密双证书环境后才具备真实验证条件。
 5. **高可用容灾**：`failoverTest` 通过强制切换验证备集群可收发（切换参数取自 `tlqcn.client.failover-config`）。
 6. **边界保护与稳定性**：超大消息拒绝 (`maxMessageSizeRejectTest`)、背压与内存防护 (`backpressureTest`，参数取自 `backpressure-test-config`)。
+
+**页签排列顺序**：控制台各页签的卡片顺序 = 分类 → `@TestCase.order` 升序 → key 字母序（`GET /api/test/cases` 的返回顺序，也是"全选执行"的调度顺序）。FUNCTION 页签按「功能覆盖检查清单」的顺序排列，方便按清单逐项核对：
+
+| 清单项 | 用例 | order |
+|---|---|---|
+| 同步发送 / 异步发送 | `syncSendTest` / `asyncSendTest` | 10 / 20 |
+| 广播消费 | `broadcastConsumeTest` | 30 |
+| 集群消费 / 点对点 / 发布订阅 | `subscribeTypeTest`（Exclusive / Shared / Failover / Key_Shared 四个子项） | 40 |
+| 消息压缩 | `messageCompressionTest` | 50 |
+| 消息回溯 | `messageSeekTest`（位点 + 时间戳） | 60 |
+| 消费者重试 | `consumerRetryTest` | 70 |
+| 消息过滤 | `messageFilterTest` | 80 |
+| 消息存活时间 | `messageTtlTest` | 90 |
+| 死信消息 | `deadLetterQueueTest` | 100 |
+| 顺序消息 | `messageOrderTest` / `partitionOrderTest` | 110 / 120 |
+| 延时消息 / 定时消息 | `delayMessageTest` / `scheduledMessageTest` | 130 / 140 |
+| 消息优先级 | `messagePriorityTest` | 150 |
+| 客户端断线重连 | `failoverTest` | 160 |
+| 国密加密 | `gmMessageTest` / `gmTlsTest` | 170 / 180 |
+| 消息轨迹 / 消息持久化 | （暂无用例） | — |
+| 清单之外的扩展用例 | 单向/批量发送(200/210)、手动 ACK(220)、超长拒绝(230)、幂等(240)、顺序重试(250)、多档延时(260)、自动删除订阅(270)、背压(280)、事务提交/回滚(290/300) | 200–300 |
+
+其他页签（协议 / 压测）未设置 `order`，按 key 字母序排列。
 
 ### 4.2 多协议兼容适配测试
 - **Rot (RocketMQ on TLQ)**：同步 / 异步 / 单向发送、Push / Pull 消费、Tag 过滤。
@@ -364,31 +387,87 @@ java -Xms1g -Xmx2g -Dloader.path=lib/ -jar cn-test-0.0.1.jar
 
 ## 10. 开发指南：新增一个用例
 
-用例通过 `@TestCase` 注解注册，由 `TestCaseRegistry` 启动时扫描所有 Spring Bean 自动收集；**不再需要改调度器、控制器或任何 switch 表**。
+用例通过 `@TestCase` 注解注册，由 `TestCaseRegistry` 启动时扫描所有 Spring Bean 自动收集；**调度器、控制器、界面、报告都不需要改**（界面按 `category` 自动归入对应页签）。新增一个用例固定四步：
 
-1. 在对应 `*TestServiceImpl`（或任意 Spring Bean）中实现方法，方法上方加注解：
+1. **写用例方法**：在对应 Spring Bean 中实现 `void xxx(CaseParams p)`，方法上方加注解：
 
    ```java
-   @TestCase(key = "myNewTest",                        // 全局唯一
-             name = "我的新用例",                        // 控制台显示名
-             category = CaseCategory.FUNCTION,          // FUNCTION/ROT/AOT/KOT/MOT/JMS/PERF，决定所属配置模块与排序
-             poc = "POC x.y",
+   @TestCase(key = "myNewTest",                     // 全局唯一；同时是 API 路径与结果主键
+             name = "我的新用例",                     // 控制台显示名
+             category = CaseCategory.FUNCTION,       // FUNCTION/ROT/AOT/KOT/MOT/JMS/PERF，决定所属配置模块与页签
+             order = 190,                            // 页签内排列位置（同分类升序，建议留间隔；省略 = 排在该页签末尾）
+             poc = "POC x.y",                       // POC 规范对应编号
              desc = "一句话说明验证点",
-             switchKey = "enabled-my-new-test",         // 对应 <module>-test-config 下的开关键（可省略 = 无独立开关）
-             timeoutSec = 180,                          // 固有等待较长的用例声明最短看门狗时限（默认 0 = 取全局配置）
-             params = {                                  // 可在界面临时覆盖的参数，默认值取 yml
-                 @Param(key = "msgNum", cfg = "tlqcn.function-test-config.msg-num", fallback = "10", positive = true),
-                 @Param(key = "topic", cfg = "tlqcn.function-test-config.topic") })
-   public void myNewTest() {
-       refreshParams();                                 // 读取临时覆盖参数
-       boolean ok = ...;
-       TestLogHelper.logVerdict(LOG, MARKER, "POC x.y", "我的新用例", ok, "...", null);
+             switchKey = "enabled-my-new-test",     // 对应 <module>-test-config 下的开关键（省略 = 无独立开关，始终可用）
+             timeoutSec = 180,                      // 固有等待较长的用例声明最短看门狗时限（默认 0 = 取全局配置）
+             params = {                              // 可在界面临时覆盖的参数，默认值取 yml
+                 @Param(key = "msgNum", cfg = "tlqcn.function-test-config.msg-num", positive = true),
+                 @Param(key = "topic", cfg = "tlqcn.function-test-config.topic"),
+                 @Param(key = "delaySec", value = "5") })   // 无 cfg 时用 value 作为固定默认值
+   public void myNewTest(CaseParams p) { ... }
+   ```
+
+   - `cfg` 路径即 yml 键（短横线写法），取值优先级：`cfg` 配置项 → `fallback` → `value`；`positive = true` 表示配置项 ≤ 0 视为未配置。
+   - 需要计算型默认参数时用 `paramsProvider = "myParams"` 指向一个返回 `Map<String,Object>` 的方法（参考 `SubscribeCases#subscribeTypeParams`）。
+   - `order` 决定卡片在页签内的位置：FUNCTION 页签按 4.1 的功能覆盖检查清单排列，新用例若对应清单中的某一项，取该项前后 order 之间的值（如 `messageTtlTest`=90 与 `deadLetterQueueTest`=100 之间用 95）；同分类内 order 不得重复（单测会校验）。
+2. **用例体走 `CaseTemplate`**：只写步骤与判定，开始/结束横幅、异常兜底、迟到判定守卫由模板统一处理：
+
+   ```java
+   public void myNewTest(CaseParams p) {
+       prepare(p);                                   // 功能用例首句：读取生效参数并刷新客户端
+       Map<String, Object> params = new LinkedHashMap<>();   // 开始横幅中展示的本次生效参数
+       params.put("topic", topic);
+       params.put("msgNum", msgNum);
+
+       CaseTemplate.run(log, FUNCTION_TEST, "POC x.y", "我的新用例", "myNewTest", params, scope -> {
+           clearAndCreateTopic(topic);
+           Consumer<String> consumer = null;
+           Producer<String> producer = null;
+           try {
+               scope.step(1, 2, "创建生产者与消费者，发送 1 条消息...");
+               consumer = tlqcnClient.newConsumer(Schema.STRING).topic(topic).subscriptionName("myNewTest")
+                       .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest).subscribe();
+               producer = createProducer(topic, Schema.STRING);
+               MessageId id = producer.newMessage().value("hello").send();
+               scope.send(1, 1, id, "hello", "同步发送");
+
+               scope.step(2, 2, "消费并校验...");
+               Message<String> msg = consumer.receive(5, TimeUnit.SECONDS);
+               if (msg == null) {
+                   return scope.fail("未收到消息", "超时");
+               }
+               scope.receive(1, 1, "MyConsumer", msg.getMessageId(), msg.getValue(), "");
+               boolean ok = "hello".equals(msg.getValue());
+               return scope.verdict(ok, "校验" + (ok ? "通过" : "未达预期"), "耗时: " + scope.elapsedMs() + "ms");
+           } finally {
+               TestLogHelper.safeClose(consumer, "MyConsumer", log, FUNCTION_TEST);
+               TestLogHelper.safeClose(producer, "MyProducer", log, FUNCTION_TEST);
+           }
+       });
    }
    ```
 
-   - `cfg` 路径即 yml 键（短横线写法），`fallback` 仅在配置项为 null（或 `positive=true` 且 ≤0）时生效。
-   - 需要计算型默认参数时用 `paramsProvider = "myParams"` 指向一个返回 `Map<String,Object>` 的方法（参考 `SubscribeCases#subscribeTypeParams`）。
-   - 方法签名 `void m()` 或 `void m(CaseParams p)`；桩实现用 `TestLogHelper.logSkipped(...)`。
-2. 在 `application.yml` 对应模块下补 `enabled-my-new-test: false` 及参数默认值。
-3. 仅当用例时长依赖参数（如 TTL 秒数）时，才在 `TestRunnerService.estimateCaseMinTimeoutSec` 增加参数估算分支。
-4. 补单测：`TestCaseRegistrationConsistencyTest` 会自动校验 key 唯一、开关键与 `cfg` 路径在 yml 中存在；判定/看门狗行为参考 `TestRunnerServiceWatchdogTest`（用最小 Spring 容器 + `@TestCase` 假用例）。
+   - lambda **必须返回判定**：`scope.verdict(pass, summary, detail)` / `scope.pass(...)` / `scope.fail(...)`；未返回判定按 FAILED 处理，用例体抛出的异常由模板记为 FAIL。
+   - 桩实现或环境不满足用 `return scope.skip("原因")`，结果记为 SKIPPED（不计通过，也不进入失败重跑）。
+   - 客户端在 lambda 内创建、在 `finally` 中关闭；不要再在用例内手写 `logVerdict`。
+   - 三类用例的差异：
+
+     | 类别 | 放在哪里 | 模板与日志 | 参考用例 |
+     | :--- | :--- | :--- | :--- |
+     | 功能 | `service/function/*Cases`（`@Component`，继承 `FunctionTestSupport`） | `CaseTemplate.run(log, FUNCTION_TEST, ...)` → `logs/function_test.log` | `GmCases#gmMessageTest` |
+     | 协议 | `service/*TestServiceImpl`（同时在 `service/api/*TestService` 声明方法；参数带 `url`） | `CaseTemplate.run(log, PROTOCOL_TEST, ...)` → `logs/protocol_test.log` | `RotTestServiceImpl#syncSendTest` |
+     | 压测 | `service/perf/Perf*Cases`（继承 `PerfTestSupport`；`category = "PERF"`、`paramsProvider = "perfParams"`） | `runPerfCase(...)` 包住用例体（横幅同时写生产/消费两份日志），步骤用 `logPerfStep` | `PerfSyncCases` |
+3. **`application.yml` 与 `TlqcnProperties`**：在对应模块下补开关键与参数默认值，并在 `TlqcnProperties` 对应内部配置类补开关字段：
+
+   ```yaml
+   tlqcn:
+     function-test-config:
+       enabled-my-new-test: false
+   ```
+   ```java
+   private boolean enabledMyNewTest;   // TlqcnProperties.FunctionTestConfig
+   ```
+   开关与参数默认值都按字段反射读写：**只加 yml 键、漏了 Java 字段不会报错，但开关永远读成 false、界面切换开关会抛"配置路径不存在"**。
+4. **看门狗时限**（仅长等待用例）：默认取 `tlqcn.runner.watchdog-timeout-sec`；固定等待型用 `timeoutSec` 声明；时长依赖参数的（如延迟秒数）在 `TestRunnerService.estimateCaseMinTimeoutSec` 增加估算分支；压测用例自动 = 压测时长 + 60s。界面临时传参 `watchdogTimeoutSec` 可覆盖时限。
+
+**自检**：`mvn -o -q test` 通过（`TestCaseRegistrationConsistencyTest` 会校验 key 唯一、开关键与 `cfg` 路径在 yml 中存在且能解析到 Java 字段、同分类 order 不重复、FUNCTION 页签顺序与功能覆盖检查清单一致）→ 启动后 `GET /api/test/cases` 能看到新 key → `POST /api/test/run/myNewTest` 单跑并查看对应 Marker 的日志文件。纯逻辑（解析、计算）可参考 `TtlDelayCasesTest` 补单测；判定/看门狗行为参考 `TestRunnerServiceWatchdogTest`。

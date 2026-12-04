@@ -41,6 +41,8 @@ public class TestCaseDescriptor {
                 .name(ann.name())
                 .category(ann.category())
                 .pocSection(ann.poc())
+                // 未设置 order 时对外暴露为 0（注解默认值 Integer.MAX_VALUE 仅用于排序时排到末尾）
+                .order(ann.order() == Integer.MAX_VALUE ? 0 : ann.order())
                 .description(ann.desc())
                 .enabled(false)
                 .params(new LinkedHashMap<>())
@@ -205,6 +207,23 @@ public class TestCaseDescriptor {
                 }
             }
             return cur;
+        }
+
+        /**
+         * 按字段声明类型逐级检查配置路径是否能解析到真实字段（不依赖配置实例是否已初始化）。
+         * 开关与参数都按字段反射读写：路径只存在于 yml 而没有对应 Java 字段时，读取永远得到 null，开关恒为 false。
+         */
+        public static boolean fieldExists(Class<?> rootType, String path) {
+            String[] segments = path.split("\\.");
+            Class<?> type = rootType;
+            for (int i = startOffset(segments); i < segments.length; i++) {
+                Field f = findField(type, camel(segments[i]));
+                if (f == null) {
+                    return false;
+                }
+                type = f.getType();
+            }
+            return true;
         }
 
         static void write(Object root, String path, Object value) {

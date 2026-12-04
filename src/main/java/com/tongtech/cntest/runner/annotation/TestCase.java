@@ -30,6 +30,12 @@ public @interface TestCase {
     /** POC 规范对应编号 */
     String poc() default "";
 
+    /**
+     * 前端展示顺序（同分类内升序，数值留间隔便于插入新用例，如 10、20、30…）。
+     * 不设置时排在同分类所有已设置 order 的用例之后，再按 key 字母序；同时作为"全选执行"的调度顺序。
+     */
+    int order() default Integer.MAX_VALUE;
+
     /** 用例简要说明 */
     String desc() default "";
 

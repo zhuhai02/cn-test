@@ -85,8 +85,10 @@ public class TestCaseRegistry {
                 found.add(d);
             }
         }
+        // 展示顺序 = 分类顺序 → @TestCase.order（未设置者排末尾）→ key 字母序；前端用例列表与"全选执行"都按此顺序
         found.sort(Comparator
                 .comparing((TestCaseDescriptor d) -> categoryRank(d.getMeta().getCategory()))
+                .thenComparing(d -> d.getAnnotation().order())
                 .thenComparing(TestCaseDescriptor::getCaseKey));
         for (TestCaseDescriptor d : found) {
             descriptors.put(d.getCaseKey(), d);

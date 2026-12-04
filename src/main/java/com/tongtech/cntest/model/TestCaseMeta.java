@@ -37,6 +37,11 @@ public class TestCaseMeta {
     private String pocSection;
 
     /**
+     * 展示顺序（同分类内升序，见 @TestCase.order）
+     */
+    private int order;
+
+    /**
      * 用例简要说明
      */
     private String description;

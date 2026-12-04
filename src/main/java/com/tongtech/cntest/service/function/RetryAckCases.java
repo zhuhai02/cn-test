@@ -49,7 +49,7 @@ public class RetryAckCases extends FunctionTestSupport {
     // ====================================================================================
     // 5.6 死信队列测试
     // ====================================================================================
-    @TestCase(key = "deadLetterQueueTest", name = "死信队列测试 (DLQ)", category = CaseCategory.FUNCTION, poc = "POC 5.6",
+    @TestCase(key = "deadLetterQueueTest", name = "死信队列测试 (DLQ)", category = CaseCategory.FUNCTION, order = 100, poc = "POC 5.6",
             desc = "持续消费失败达到最大重试次数后转入 %DLQ% 隔离队列", switchKey = "enabled-dead-letter-queue-test", timeoutSec = 180,
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic"),
@@ -144,7 +144,7 @@ public class RetryAckCases extends FunctionTestSupport {
     // ====================================================================================
     // 5.5 消费重试测试
     // ====================================================================================
-    @TestCase(key = "consumerRetryTest", name = "消费失败重试测试", category = CaseCategory.FUNCTION, poc = "POC 5.5",
+    @TestCase(key = "consumerRetryTest", name = "消费失败重试测试", category = CaseCategory.FUNCTION, order = 70, poc = "POC 5.5",
             desc = "negativeAcknowledge 触发阶梯递增退避重试并在最终成功", switchKey = "enabled-consumer-retry-test", timeoutSec = 120,
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic"),
@@ -227,7 +227,7 @@ public class RetryAckCases extends FunctionTestSupport {
     // ====================================================================================
     // 3.17 手动确认-ACK/NACK测试
     // ====================================================================================
-    @TestCase(key = "manualAckTest", name = "手动确认与拒绝 (ACK/NACK)", category = CaseCategory.FUNCTION, poc = "POC 3.17",
+    @TestCase(key = "manualAckTest", name = "手动确认与拒绝 (ACK/NACK)", category = CaseCategory.FUNCTION, order = 220, poc = "POC 3.17",
             desc = "单条与批量手动 ACK 删除消息，NACK 重新投递", switchKey = "enabled-manual-ack-test", timeoutSec = 120,
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic"),

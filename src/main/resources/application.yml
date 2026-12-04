@@ -74,6 +74,9 @@ tlqcn:
     # [POC 1.4] 单向发送测试：非阻塞发射消息，调用耗时 <1ms，消费端全量稳定接收
     enabled-oneway-send-test: false
 
+    # 消息压缩测试：开启 LZ4/ZLIB/ZSTD/SNAPPY 压缩算法发送，对比不压缩时的 Broker 入站字节，并校验消费端内容逐条一致
+    enabled-message-compression-test: false
+
     # ------------------ 消费与订阅模式 ------------------
     # [POC 5.1] 订阅模式测试：Exclusive(独占)、Failover(灾备)、Shared(共享/集群)、Key_Shared(按Key保序共享)
     enabled-subscribe-type-test: false

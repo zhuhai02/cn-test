@@ -49,7 +49,7 @@ public class TtlDelayCases extends FunctionTestSupport {
     // ====================================================================================
     // 5.7 消息TTL生存时间测试 (创建主题、订阅，设置TTL，发送消息，等待足够时间后再启动相同订阅消费者校验)
     // ====================================================================================
-    @TestCase(key = "messageTtlTest", name = "消息存活时间测试 (TTL)", category = CaseCategory.FUNCTION, poc = "POC 5.7",
+    @TestCase(key = "messageTtlTest", name = "消息存活时间测试 (TTL)", category = CaseCategory.FUNCTION, order = 90, poc = "POC 5.7",
             desc = "设置消息 TTL，超时未消费自动过期失效", switchKey = "enabled-message-ttl-test", timeoutSec = 120,
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic"),
@@ -159,7 +159,7 @@ public class TtlDelayCases extends FunctionTestSupport {
     // ====================================================================================
     // 3.1 单档延迟消息测试
     // ====================================================================================
-    @TestCase(key = "delayMessageTest", name = "固定级别延时消息", category = CaseCategory.FUNCTION, poc = "POC 3.1",
+    @TestCase(key = "delayMessageTest", name = "固定级别延时消息", category = CaseCategory.FUNCTION, order = 130, poc = "POC 3.1",
             desc = "使用 deliverAfter 延迟指定秒数投递，验证准时到达", switchKey = "enabled-delay-message-test",
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic"),
@@ -232,7 +232,7 @@ public class TtlDelayCases extends FunctionTestSupport {
     // ====================================================================================
     // 3.2 多延迟并发测试
     // ====================================================================================
-    @TestCase(key = "multiDelayConcurrentTest", name = "多延时级别并发测试", category = CaseCategory.FUNCTION, poc = "POC 3.2",
+    @TestCase(key = "multiDelayConcurrentTest", name = "多延时级别并发测试", category = CaseCategory.FUNCTION, order = 260, poc = "POC 3.2",
             desc = "5s/10s/20s 三档延迟并发发送，准时到达且互不干扰", switchKey = "enabled-multi-delay-concurrent-test", timeoutSec = 120,
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic"),
@@ -360,7 +360,7 @@ public class TtlDelayCases extends FunctionTestSupport {
     // ====================================================================================
     // 8.6 定时消息测试 (指定绝对时间)
     // ====================================================================================
-    @TestCase(key = "scheduledMessageTest", name = "任意时间定时消息", category = CaseCategory.FUNCTION, poc = "POC 8.6",
+    @TestCase(key = "scheduledMessageTest", name = "任意时间定时消息", category = CaseCategory.FUNCTION, order = 140, poc = "POC 8.6",
             desc = "使用 deliverAt(timestamp) 精确指定未来时间戳准时投递", switchKey = "enabled-scheduled-message-test",
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic"),

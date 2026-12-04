@@ -49,7 +49,7 @@ public class LimitsCases extends FunctionTestSupport {
     // ====================================================================================
     // 3.20 消息优先级测试
     // ====================================================================================
-    @TestCase(key = "messagePriorityTest", name = "消息优先级测试", category = CaseCategory.FUNCTION, poc = "POC 3.20",
+    @TestCase(key = "messagePriorityTest", name = "消息优先级测试", category = CaseCategory.FUNCTION, order = 150, poc = "POC 3.20",
             desc = "高优先级消息队列优先拉取与消费验证", switchKey = "enabled-message-priority-test", timeoutSec = 120,
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic"),
@@ -87,7 +87,7 @@ public class LimitsCases extends FunctionTestSupport {
     // ====================================================================================
     // 3.5 消息超长拒绝测试
     // ====================================================================================
-    @TestCase(key = "maxMessageSizeRejectTest", name = "消息超长拒绝测试", category = CaseCategory.FUNCTION, poc = "POC 3.5",
+    @TestCase(key = "maxMessageSizeRejectTest", name = "消息超长拒绝测试", category = CaseCategory.FUNCTION, order = 230, poc = "POC 3.5",
             desc = "设置 maxMessageSize，验证超大消息按策略拒绝", switchKey = "enabled-max-message-size-reject-test",
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic"),
@@ -165,7 +165,7 @@ public class LimitsCases extends FunctionTestSupport {
     // ====================================================================================
     // 5.3 背压机制测试 (高压生产内存不OOM)
     // ====================================================================================
-    @TestCase(key = "backpressureTest", name = "生产端背压限流测试", category = CaseCategory.FUNCTION, poc = "POC 5.3",
+    @TestCase(key = "backpressureTest", name = "生产端背压限流测试", category = CaseCategory.FUNCTION, order = 280, poc = "POC 5.3",
             desc = "慢消费积压下验证 Producer 阻塞限流与堆内存防 OOM", switchKey = "enabled-backpressure-test",
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic"),

@@ -15,6 +15,8 @@ import com.tongtech.tlqcn.client.admin.TlqcnAdmin;
 import com.tongtech.tlqcn.client.api.*;
 import com.tongtech.tlqcn.client.api.transaction.Transaction;
 import com.tongtech.tlqcn.client.impl.AutoClusterFailover;
+import com.tongtech.tlqcn.common.policies.data.PersistentTopicInternalStats;
+import com.tongtech.tlqcn.common.policies.data.TopicStats;
 import com.tongtech.tlqcn.shade.com.google.common.collect.Lists;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,6 +28,7 @@ import jakarta.annotation.PreDestroy;
 import java.io.File;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryMXBean;
+import java.nio.charset.StandardCharsets;
 import java.text.MessageFormat;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -38,7 +41,7 @@ import com.tongtech.cntest.runner.CaseParams;
 import org.springframework.stereotype.Component;
 
 /**
- * 基础收发：同步 / 异步 / 单向 / 批量发送。
+ * 基础收发：同步 / 异步 / 单向 / 批量发送、压缩传输。
  */
 @Component
 public class BasicSendCases extends FunctionTestSupport {
@@ -50,7 +53,7 @@ public class BasicSendCases extends FunctionTestSupport {
     // ====================================================================================
     // 1.2 同步发送测试
     // ====================================================================================
-    @TestCase(key = "syncSendTest", name = "同步发送测试", category = CaseCategory.FUNCTION, poc = "POC 1.2",
+    @TestCase(key = "syncSendTest", name = "同步发送测试", category = CaseCategory.FUNCTION, order = 10, poc = "POC 1.2",
             desc = "Producer.send 同步发送，验证 SendResult 与 MessageId", switchKey = "enabled-sync-send-test",
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic"),
@@ -148,7 +151,7 @@ public class BasicSendCases extends FunctionTestSupport {
     // ====================================================================================
     // 1.3 异步发送测试
     // ====================================================================================
-    @TestCase(key = "asyncSendTest", name = "异步发送测试", category = CaseCategory.FUNCTION, poc = "POC 1.3",
+    @TestCase(key = "asyncSendTest", name = "异步发送测试", category = CaseCategory.FUNCTION, order = 20, poc = "POC 1.3",
             desc = "Producer.sendAsync 异步回调，验证 CompletableFuture 回调机制", switchKey = "enabled-async-send-test",
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic"),
@@ -253,7 +256,7 @@ public class BasicSendCases extends FunctionTestSupport {
     // ====================================================================================
     // 1.4 单向发送测试
     // ====================================================================================
-    @TestCase(key = "onewaySendTest", name = "单向发送测试", category = CaseCategory.FUNCTION, poc = "POC 1.4",
+    @TestCase(key = "onewaySendTest", name = "单向发送测试", category = CaseCategory.FUNCTION, order = 200, poc = "POC 1.4",
             desc = "非阻塞单向发送，调用耗时 <1ms，消费端全量接收", switchKey = "enabled-oneway-send-test",
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic"),
@@ -344,7 +347,7 @@ public class BasicSendCases extends FunctionTestSupport {
     // ====================================================================================
     // 3.13 批量发送测试
     // ====================================================================================
-    @TestCase(key = "batchSendTest", name = "批量消息发送测试", category = CaseCategory.FUNCTION, poc = "POC 3.13",
+    @TestCase(key = "batchSendTest", name = "批量消息发送测试", category = CaseCategory.FUNCTION, order = 210, poc = "POC 3.13",
             desc = "多条消息打包批量发送，验证高吞吐与消费完整性", switchKey = "enabled-batch-send-test",
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic"),
@@ -426,5 +429,210 @@ public class BasicSendCases extends FunctionTestSupport {
             TestLogHelper.safeClose(producer, "BatchProducer", log, FUNCTION_TEST);
             }
         });
+    }
+
+    // ====================================================================================
+    // 消息压缩（压缩传输）测试
+    // ====================================================================================
+    @TestCase(key = "messageCompressionTest", name = "消息压缩测试", category = CaseCategory.FUNCTION, order = 50,
+            desc = "开启压缩算法发送，对比不压缩时的 Broker 入站字节，并校验消费端内容逐条一致",
+            switchKey = "enabled-message-compression-test",
+            params = {
+        @Param(key = "topic", cfg = "tlqcn.function-test-config.topic"),
+        @Param(key = "msgNum", value = "20", positive = true),
+        @Param(key = "msgSize", value = "4096", positive = true),
+        @Param(key = "compressionType", value = "LZ4"),
+        @Param(key = "minRatio", value = "2.0") })
+    public void messageCompressionTest(CaseParams p) {
+        prepare(p);
+        int count = getParamInt("msgNum", 20);
+        int size = Math.max(getParamInt("msgSize", 4096), 64);
+        CompressionType type = parseCompressionType(getParamString("compressionType", "LZ4"));
+        double minRatio = parseRatio(getParamString("minRatio", "2.0"));
+        String baseTopic = getParamString("topic", topic);
+        String plainTopic = baseTopic + "_plain";
+        String zipTopic = baseTopic + "_zip";
+
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("plainTopic", plainTopic);
+        params.put("zipTopic", zipTopic);
+        params.put("msgNum", count);
+        params.put("msgSize", size);
+        params.put("compressionType", type.name());
+        params.put("minRatio", minRatio);
+
+        CaseTemplate.run(log, FUNCTION_TEST, "消息压缩", "消息压缩-压缩传输", "messageCompressionTest", params, scope -> {
+            scope.step(1, 4, "构造 " + count + " 条可压缩消息 (每条 " + size + " 字节)...");
+            List<byte[]> payloads = new ArrayList<>(count);
+            long rawBytes = 0;
+            for (int i = 0; i < count; i++) {
+                byte[] payload = buildCompressiblePayload(i, size);
+                payloads.add(payload);
+                rawBytes += payload.length;
+            }
+
+            scope.step(2, 4, "基线：不压缩发送到对照主题...");
+            clearAndCreateTopic(plainTopic);
+            sendAll(scope, "plain", plainTopic, CompressionType.NONE, payloads);
+            TopicStats plainStats = awaitTopicStats(plainTopic, count);
+            long plainBytesIn = plainStats.getBytesInCounter();
+            log.info(FUNCTION_TEST, "   [Broker 入站统计-不压缩] msgIn={}, bytesIn={}B, storageSize={}B, {}",
+                    plainStats.getMsgInCounter(), plainBytesIn, plainStats.getStorageSize(), ledgerSizeInfo(plainTopic));
+
+            scope.step(3, 4, "开启 " + type + " 压缩发送到压缩主题...");
+            clearAndCreateTopic(zipTopic);
+            sendAll(scope, "zip", zipTopic, type, payloads);
+            TopicStats zipStats = awaitTopicStats(zipTopic, count);
+            long zipBytesIn = zipStats.getBytesInCounter();
+            log.info(FUNCTION_TEST, "   [Broker 入站统计-压缩] msgIn={}, bytesIn={}B, storageSize={}B, {}",
+                    zipStats.getMsgInCounter(), zipBytesIn, zipStats.getStorageSize(), ledgerSizeInfo(zipTopic));
+
+            scope.step(4, 4, "消费压缩主题，逐条比对解压后的内容...");
+            Consumer<byte[]> consumer = null;
+            AtomicInteger receivedCount = new AtomicInteger(0);
+            AtomicInteger mismatchCount = new AtomicInteger(0);
+            try {
+                consumer = tlqcnClient.newConsumer(Schema.BYTES)
+                        .topic(zipTopic)
+                        .consumerName("compression_consumer")
+                        .subscriptionName("compression_sub")
+                        .subscriptionType(SubscriptionType.Exclusive)
+                        .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                        .messageListener((cons, msg) -> {
+                            byte[] data = msg.getData();
+                            int idx = parsePayloadIndex(data);
+                            boolean same = idx >= 0 && idx < count && Arrays.equals(data, payloads.get(idx));
+                            int curr = receivedCount.incrementAndGet();
+                            if (!same) {
+                                mismatchCount.incrementAndGet();
+                            }
+                            scope.receive(curr, count, cons.getConsumerName(), msg.getMessageId(),
+                                    "#" + idx + (same ? " 解压一致" : " 内容不一致"), null);
+                            try {
+                                cons.acknowledge(msg);
+                            } catch (TlqcnClientException e) {
+                                log.warn(FUNCTION_TEST, "消费者确认异常: {}", e.getMessage());
+                            }
+                        })
+                        .subscribe();
+                WaitHelper.awaitSubscriptionReady(log, FUNCTION_TEST, consumer, 5000);
+                WaitHelper.await(() -> receivedCount.get() >= count, 15000);
+
+                boolean integrityPass = (receivedCount.get() == count) && (mismatchCount.get() == 0);
+                // 压缩生效取证：同一批消息，压缩后 Broker 入站字节应明显低于不压缩（压缩比 ≥ minRatio）
+                boolean statsPass = (plainBytesIn > 0) && (zipBytesIn > 0)
+                        && (plainStats.getMsgInCounter() >= count) && (zipStats.getMsgInCounter() >= count);
+                double ratio = statsPass ? (double) plainBytesIn / zipBytesIn : 0;
+                boolean ratioPass = statsPass && (ratio >= minRatio);
+                boolean pass = integrityPass && ratioPass;
+
+                String summary = String.format(
+                        "压缩传输验证%s: 算法=%s, 消息=%d条×%dB, 内容一致=%d/%d, Broker入站 不压缩=%dB / 压缩=%dB (压缩比=%.1fx, 阈值≥%.1fx)",
+                        pass ? "通过" : "未达预期", type, count, size, receivedCount.get() - mismatchCount.get(), count,
+                        plainBytesIn, zipBytesIn, ratio, minRatio);
+                String detail = String.format(
+                        "原始消息体=%dB, 耗时=%dms, 内容完整性=%s, 压缩生效=%s, 存储占用 不压缩=%dB / 压缩=%dB",
+                        rawBytes, scope.elapsedMs(), integrityPass, ratioPass,
+                        plainStats.getStorageSize(), zipStats.getStorageSize());
+                return scope.verdict(pass, summary, detail);
+            } finally {
+                TestLogHelper.safeClose(consumer, "CompressionConsumer", log, FUNCTION_TEST);
+            }
+        });
+    }
+
+    /** 发送一组消息；生产者除压缩算法外其它参数与基线保持一致 */
+    private void sendAll(CaseTemplate.Scope scope, String tag, String topic, CompressionType type,
+            List<byte[]> payloads) throws TlqcnClientException {
+        Producer<byte[]> producer = null;
+        try {
+            producer = tlqcnClient.newProducer(Schema.BYTES)
+                    .topic(topic)
+                    .compressionType(type)
+                    .sendTimeout(5, TimeUnit.SECONDS)
+                    .create();
+            int total = payloads.size();
+            for (int i = 0; i < total; i++) {
+                byte[] payload = payloads.get(i);
+                MessageId id = producer.newMessage().value(payload).send();
+                scope.send(i + 1, total, id, "#" + i + " (" + payload.length + "B)", "压缩=" + type);
+            }
+            producer.flush();
+        } finally {
+            TestLogHelper.safeClose(producer, "CompressionProducer-" + tag, log, FUNCTION_TEST);
+        }
+    }
+
+    /** 读取 Broker 侧主题统计；统计有缓存与刷新延迟，等到入站条数达到预期后再取字节增量 */
+    private TopicStats awaitTopicStats(String topic, long expectedMsgIn) throws Exception {
+        TopicStats stats = tlqcnAdmin.topics().getStats(topic);
+        long deadline = System.currentTimeMillis() + 10000;
+        while (stats.getMsgInCounter() < expectedMsgIn && System.currentTimeMillis() < deadline) {
+            Thread.sleep(300);
+            stats = tlqcnAdmin.topics().getStats(topic);
+        }
+        return stats;
+    }
+
+    /** Ledger 实际占用（取证参考，不影响判定）：当前 ledger 的条目数与字节数 */
+    private String ledgerSizeInfo(String topic) {
+        try {
+            PersistentTopicInternalStats internal = tlqcnAdmin.topics().getInternalStats(topic);
+            return "ledger: entries=" + internal.getCurrentLedgerEntries() + ", size=" + internal.getCurrentLedgerSize() + "B";
+        } catch (Exception e) {
+            return "ledger: 不可用 (" + e.getMessage() + ")";
+        }
+    }
+
+    /** 构造可压缩的消息体：前 6 字节为 "5 位序号|" 头部，其后填充重复文本，便于消费端定位原始消息并逐字节比对 */
+    private static byte[] buildCompressiblePayload(int index, int size) {
+        String head = String.format("%05d|", index);
+        StringBuilder sb = new StringBuilder(Math.max(size, head.length()));
+        sb.append(head);
+        String filler = "TLQCN message compression transport verification, sequence " + index + ". ";
+        while (sb.length() < size) {
+            sb.append(filler);
+        }
+        sb.setLength(Math.max(size, head.length()));
+        return sb.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** 从消息体头部解析序号，格式非法时返回 -1 */
+    private static int parsePayloadIndex(byte[] data) {
+        int end = -1;
+        for (int i = 0; i < Math.min(data.length, 8); i++) {
+            if (data[i] == '|') {
+                end = i;
+                break;
+            }
+        }
+        if (end <= 0) {
+            return -1;
+        }
+        try {
+            return Integer.parseInt(new String(data, 0, end, StandardCharsets.US_ASCII));
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    private CompressionType parseCompressionType(String name) {
+        try {
+            return CompressionType.valueOf(name.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            log.warn(FUNCTION_TEST, "未知压缩类型<{}>，回退为 LZ4 (可选: NONE, LZ4, ZLIB, ZSTD, SNAPPY)", name);
+            return CompressionType.LZ4;
+        }
+    }
+
+    /** 压缩比阈值：解析失败取 2.0，非正数按 1.0（任意降低即可）处理 */
+    private static double parseRatio(String value) {
+        double ratio;
+        try {
+            ratio = Double.parseDouble(value.trim());
+        } catch (NumberFormatException e) {
+            ratio = 2.0;
+        }
+        return ratio > 0 ? ratio : 1.0;
     }
 }

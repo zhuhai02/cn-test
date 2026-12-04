@@ -33,7 +33,7 @@ public class GmCases extends FunctionTestSupport {
     // ====================================================================================
     // 6.1 & 6.2 国密通信-SM4数据加密
     // ====================================================================================
-    @TestCase(key = "gmMessageTest", name = "国密算法消息加解密", category = CaseCategory.FUNCTION, poc = "POC 6.1 & 6.2",
+    @TestCase(key = "gmMessageTest", name = "国密算法消息加解密", category = CaseCategory.FUNCTION, order = 170, poc = "POC 6.1 & 6.2",
             desc = "基于 Kona Crypto SM2/SM4 算法的消息端到端加密与验签", switchKey = "enabled-gm-message-test",
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic"),
@@ -105,7 +105,7 @@ public class GmCases extends FunctionTestSupport {
     // ====================================================================================
     // 6.3 国密通信-TLCP/TLS传输加密
     // ====================================================================================
-    @TestCase(key = "gmTlsTest", name = "国密 TLS 传输通道", category = CaseCategory.FUNCTION, poc = "POC 6.3",
+    @TestCase(key = "gmTlsTest", name = "国密 TLS 传输通道", category = CaseCategory.FUNCTION, order = 180, poc = "POC 6.3",
             desc = "基于 Kona SSL 国密 TLS 通道加密传输收发（当前为桩实现，记为 SKIPPED）", switchKey = "enabled-gm-tls-test",
             params = {
         @Param(key = "serviceUrl", cfg = "tlqcn.client.service-url") })

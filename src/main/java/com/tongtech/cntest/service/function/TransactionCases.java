@@ -49,7 +49,7 @@ public class TransactionCases extends FunctionTestSupport {
     // ====================================================================================
     // 3.11 事务消息测试 (Commit 提交)
     // ====================================================================================
-    @TestCase(key = "transactionTest", name = "事务消息提交测试", category = CaseCategory.FUNCTION, poc = "POC 3.11",
+    @TestCase(key = "transactionTest", name = "事务消息提交测试", category = CaseCategory.FUNCTION, order = 290, poc = "POC 3.11",
             desc = "开启两阶段事务生产，成功 commit 后消费端可见", switchKey = "enabled-transaction-test", timeoutSec = 120,
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic") })
@@ -145,7 +145,7 @@ public class TransactionCases extends FunctionTestSupport {
     // ====================================================================================
     // 3.12 事务消息测试 (Rollback 回滚)
     // ====================================================================================
-    @TestCase(key = "transactionRollbackTest", name = "事务消息回滚测试", category = CaseCategory.FUNCTION, poc = "POC 3.12",
+    @TestCase(key = "transactionRollbackTest", name = "事务消息回滚测试", category = CaseCategory.FUNCTION, order = 300, poc = "POC 3.12",
             desc = "开启两阶段事务生产，执行 abort 回滚后消费端不可见", switchKey = "enabled-transaction-rollback-test", timeoutSec = 120,
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic") })
@@ -203,7 +203,7 @@ public class TransactionCases extends FunctionTestSupport {
     // ====================================================================================
     // 3.26 消息可靠性-消息幂等去重测试
     // ====================================================================================
-    @TestCase(key = "messageIdempotentTest", name = "消息幂等防重测试", category = CaseCategory.FUNCTION, poc = "POC 3.26",
+    @TestCase(key = "messageIdempotentTest", name = "消息幂等防重测试", category = CaseCategory.FUNCTION, order = 240, poc = "POC 3.26",
             desc = "基于 MessageKey 标识，模拟重复投递被业务层精准拦截", switchKey = "enabled-message-idempotent-test", timeoutSec = 120,
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic") })

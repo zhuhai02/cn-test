@@ -109,6 +109,7 @@ public class TlqcnProperties {
         private boolean enabledSyncSendTest;
         private boolean enabledAsyncSendTest;
         private boolean enabledOnewaySendTest;
+        private boolean enabledMessageCompressionTest;
         private boolean enabledSubscribeTypeTest;
         private boolean enabledMessageFilterTest;
         private boolean enabledMessageSeekTest;

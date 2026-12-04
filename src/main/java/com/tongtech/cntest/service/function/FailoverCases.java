@@ -49,7 +49,7 @@ public class FailoverCases extends FunctionTestSupport {
     // ====================================================================================
     // 5.1 容灾自动切换 Failover 测试
     // ====================================================================================
-    @TestCase(key = "failoverTest", name = "集群容灾自动切换", category = CaseCategory.FUNCTION, poc = "POC 5.1",
+    @TestCase(key = "failoverTest", name = "集群容灾自动切换", category = CaseCategory.FUNCTION, order = 160, poc = "POC 5.1",
             desc = "模拟主节点故障自动切换至从备节点，业务不中断", switchKey = "enabled-failover-test", timeoutSec = 240,
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic"),

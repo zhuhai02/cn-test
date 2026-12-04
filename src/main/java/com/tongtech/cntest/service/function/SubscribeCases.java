@@ -51,7 +51,7 @@ public class SubscribeCases extends FunctionTestSupport {
     // ====================================================================================
     // 5.1 订阅类型测试 (Exclusive / Failover / Shared / Key_Shared)
     // ====================================================================================
-    @TestCase(key = "subscribeTypeTest", name = "订阅模式测试", category = CaseCategory.FUNCTION, poc = "POC 5.1",
+    @TestCase(key = "subscribeTypeTest", name = "订阅模式测试", category = CaseCategory.FUNCTION, order = 40, poc = "POC 5.1",
             desc = "Exclusive(独占)、Failover(主备)、Shared(共享)、Key_Shared(按Key保序)", switchKey = "enabled-subscribe-type-test", timeoutSec = 120, paramsProvider = "subscribeTypeParams",
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic"),
@@ -96,6 +96,8 @@ private boolean subscribeTest(String topicName, String subName, SubscriptionType
         List<Consumer<Long>> consumers = new ArrayList<>();
         Map<String, AtomicInteger> countPerConsumer = new ConcurrentHashMap<>();
         AtomicInteger totalReceived = new AtomicInteger(0);
+        // 按 MessageId 去重集合（序列化字节含 ledger/entry/分区/批内序号），用于断言"每条消息只被投递一次"
+        Set<String> distinctMessageIds = ConcurrentHashMap.newKeySet();
         Map<String, Set<String>> keyToConsumersMap = new ConcurrentHashMap<>();
         // Failover 子项：记录被主动下线的活跃消费者名（由 broker 选出，不一定是 consumer_0）
         AtomicReference<String> closedActiveConsumer = new AtomicReference<>();
@@ -115,6 +117,7 @@ private boolean subscribeTest(String topicName, String subName, SubscriptionType
                             .messageListener((c, msg) -> {
                                 countPerConsumer.get(c.getConsumerName()).incrementAndGet();
                                 int curr = totalReceived.incrementAndGet();
+                                distinctMessageIds.add(Base64.getEncoder().encodeToString(msg.getMessageId().toByteArray()));
                                 if (msg.getKey() != null) {
                                     keyToConsumersMap.computeIfAbsent(msg.getKey(), k -> ConcurrentHashMap.newKeySet())
                                             .add(c.getConsumerName());
@@ -197,9 +200,19 @@ private boolean subscribeTest(String topicName, String subName, SubscriptionType
                 }
                 case Shared: {
                     long activeConsumers = countPerConsumer.values().stream().filter(c -> c.get() > 0).count();
-                    pass = (activeConsumers > 1 || consumerNum <= 1) && (totalReceived.get() >= count);
-                    log.info(FUNCTION_TEST, "   [Shared 负载共享判定] 参与消费节点数: {} (期望>1), 消息总量: {}/{}, 负载分担断言: {}",
-                            activeConsumers, totalReceived.get(), count, pass);
+                    // 集群消费语义：同一条消息只被其中一个消费者消费。
+                    // 按 MessageId 去重后的条数必须等于发送数（无丢失），且等于投递总数（无重复投递）。
+                    int distinctCount = distinctMessageIds.size();
+                    boolean noDuplicate = (totalReceived.get() == distinctCount);
+                    boolean noLoss = (distinctCount == count);
+                    pass = (activeConsumers > 1 || consumerNum <= 1) && noDuplicate && noLoss;
+                    log.info(FUNCTION_TEST,
+                            "   [Shared 集群消费判定] 参与消费节点数: {} (期望>1), 投递总数: {}, 按 MessageId 去重后: {}, 发送数: {}, 无重复投递: {}, 无丢失: {}, 单条仅被一个消费者消费断言: {}",
+                            activeConsumers, totalReceived.get(), distinctCount, count, noDuplicate, noLoss, pass);
+                    if (!noDuplicate) {
+                        log.error(FUNCTION_TEST, "   [Shared 模式违背] 存在 {} 条重复投递 (同一 MessageId 被投递到多个消费者或重投)",
+                                totalReceived.get() - distinctCount);
+                    }
                     break;
                 }
                 case Failover: {
@@ -247,7 +260,7 @@ private boolean subscribeTest(String topicName, String subName, SubscriptionType
     // ====================================================================================
     // 5.3 & 5.4 过滤消费 (Tag过滤 & SQL92过滤)
     // ====================================================================================
-    @TestCase(key = "messageFilterTest", name = "属性与SQL92过滤", category = CaseCategory.FUNCTION, poc = "POC 5.3 & 5.4",
+    @TestCase(key = "messageFilterTest", name = "属性与SQL92过滤", category = CaseCategory.FUNCTION, order = 80, poc = "POC 5.3 & 5.4",
             desc = "基于 Property 标签过滤与 SQL92 表达式服务端精准过滤", switchKey = "enabled-message-filter-test",
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic"),
@@ -375,7 +388,7 @@ private boolean subscribeTest(String topicName, String subName, SubscriptionType
     // ====================================================================================
     // 5.2 广播消费测试 (Reader全量独立消费)
     // ====================================================================================
-    @TestCase(key = "broadcastConsumeTest", name = "广播消费测试", category = CaseCategory.FUNCTION, poc = "POC 5.2",
+    @TestCase(key = "broadcastConsumeTest", name = "广播消费测试", category = CaseCategory.FUNCTION, order = 30, poc = "POC 5.2",
             desc = "多个 Reader 实例独立并行消费全量消息", switchKey = "enabled-broadcast-consume-test",
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic"),
@@ -454,7 +467,7 @@ private boolean subscribeTest(String topicName, String subName, SubscriptionType
     // ====================================================================================
     // 3.18 动态订阅-自动删除订阅测试
     // ====================================================================================
-    @TestCase(key = "autoDeleteSubTest", name = "自动删除订阅测试", category = CaseCategory.FUNCTION, poc = "POC 3.18",
+    @TestCase(key = "autoDeleteSubTest", name = "自动删除订阅测试", category = CaseCategory.FUNCTION, order = 270, poc = "POC 3.18",
             desc = "NonDurable 订阅在消费者断开后自动删除，Durable 对照保留", switchKey = "enabled-auto-delete-sub-test", timeoutSec = 120,
             params = {
         @Param(key = "topic", cfg = "tlqcn.function-test-config.topic") })

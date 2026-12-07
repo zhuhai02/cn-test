@@ -1,6 +1,6 @@
 # cn-test 待办与状态
 
-> 更新时间：2026-12-04　基线：`3b00707`（已推送 `origin/dev-ht`）+ 本地 3 个提交 `074bd7b` / `ad283e2` / docs（尚未推送，见「一」）
+> 更新时间：2026-12-07　基线：`e87b4a7`（已推送 `origin/dev-ht`）
 
 ## 一、当前状态结论
 
@@ -11,7 +11,7 @@
 | `mvn -o -q test` | 通过（37 个单测全绿，含用例注册一致性/排序校验） |
 | 全量 run-batch（2026-12-03，136 集群） | function 26 SUCCESS / 1 SKIPPED / 3 FAILED（环境）/ 1 进程消失；perf 3 SUCCESS / 1 FAILED（环境） |
 | 本轮改动复跑（2026-12-04，136 集群） | messageSeekTest 6/6 过（seekIndex 1/3/5、msgNum 6/10）、messageCompressionTest 4 种算法全过、subscribeTypeTest 6 条与 30 条×3 消费者均过 |
-| 工作区 | 本轮改动已提交为 3 个本地提交（`074bd7b` / `ad283e2` / docs），**尚未推送**；仅剩 `application.yml` 的本地改动未提交（136 地址、界面切过的用例开关） |
+| 工作区 | 12-04 的 3 个提交与 12-07 的 `e87b4a7` 均已推送 `origin/dev-ht`；当前未提交的是 12-07 AMQP 默认交换机用例加固（`AotTestServiceImpl.java`、本文件、`README.md`），以及 `application.yml` 的本地改动（集群地址、界面切过的用例开关，不入提交） |
 
 ### 本轮改动（2026-12-04，已提交未推送）
 
@@ -62,7 +62,10 @@
    - `queue1_default` 的任何 `queue.declare`（passive / durable / 非 durable）在**新连接**上也永久不回包——队列在 broker 侧处于卡死状态，需重启/清理。
    - 期望语义（RabbitMQ 0-9-1）：默认交换机对每个队列按队列名隐式绑定；`rk=队列名` 必须路由到该队列；不可路由时 `mandatory=true` 应回 `basic.return(312 NO_ROUTE)`；confirm 模式必须 ack/nack。
    - 结论：**服务端 AMQP handler 的默认交换机分支未实现且会把连接挂死**，属 broker bug，需 AMQP 协议处理层修复；修复前 `queue1_default` 需在 broker 侧清理。
-   - 工具侧可选加固：`createConnection` 设 `channelRpcTimeout=5s`（避免 declare 卡死拖到 60s 看门狗）；默认交换机用例改用 confirm + mandatory + ReturnListener，失败时直接报"不可路由/broker 无响应"。
+   - 工具侧加固（**2026-12-07 已完成**，见下条）：`createConnection` 设 `channelRpcTimeout=5s`；默认交换机用例改用 confirm + mandatory + ReturnListener；资源关闭加上限，超时后带超时强制中断连接。
+   - **2026-12-07 复测：卡死状态仍在（已持续 6 天）。** 独立探针（`target/probe/AqpProbe.java`，每步独立连接、3s 超时）对 `vhost1` 与 `default` 两个 vhost 验证：新建 / 删除其他队列 0.4s 内正常返回；`queue1_default` 的 passive / durable `queue.declare` 与 `queue.delete` 均不回包，客户端无法自行清理。AMQP 队列对应的底层 topic 为 `persistent://public/<vhost>/__amqp_queue__<队列名>`（管理端 `http://10.10.22.133:30857`），该 topic 的 stats / internalStats 正常（0 条消息），说明卡点在 AMQP 协议处理层而非存储层。按命名判断，133 上还留有 12-01 排查探针的残留（`__amqp_queue__probe_90733`、`__amqp_queue__probe2_24438`、`__amqp_queue__probe2_5702`、`__amqp_exchange__probe2_x_24738`、`__amqp_queue__queue1_default_probe_default`），建议服务端一并清理。
+   - **换队列名复测（用例参数 `queue=queue2`，15:52 / 15:53 两个 vhost）**：`queue2_default` 声明正常，但向默认交换机 `""` 投递 10 条后消费端 0 条、队列内也无消息，该连接随后卡死（关闭两个通道各超时 10s，连接约 50s 后报 connection error），用例整体约 68s 后被看门狗熔断。结论：**默认交换机不投递 + 连接挂死**的缺陷仍在；与 `queue1_default` 不同，`queue2_default` 事后仍可正常声明 / 删除，换队列名只是把失败点从"声明超时"变成"0 条消费"，用例结论不变。
+   - **工具侧加固后复测（2026-12-07 16:17，133 集群，vhost1）**：三个 AMQP 资源（两个通道 + 连接）的关闭各自最多等待 3s，超时即带超时强制中断连接（无参的 `connection.abort()` 内部是无超时且不可中断的等待，连接卡死时仍会卡住，必须用 `abort(timeout)`）。结果：默认配置（`queue1_default`）**5.5s** 失败，失败原因直接给出 `queue.declare` 超时；`queue=queue2` **11.3s** 失败（5s confirm 超时 + 3s 通道关闭超时 + 3s 中断），失败原因为"5000ms 内未收到 broker 的 publisher confirm"，不再被拖到 60s 看门狗；aotDirectExchangeTest 回归 0.85s 通过。用例结论仍是 FAIL，根因在服务端，本项只是让失败变快、原因更明确。
 4. **gmTlsTest**：桩实现 SKIPPED，需 `tlqcn+ssl` 环境与国密双证书。
 
 > 已解决：MQTT motSimpleTest 改到 `tcp://10.10.22.133:5684` 后 SUCCESS（10/10，QoS=1）。至此 48 个用例中仅剩 4 个服务端行为失败（delay / scheduled / filter / aotDefault）+ 1 个 SKIPPED 桩。

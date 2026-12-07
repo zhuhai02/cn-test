@@ -120,7 +120,7 @@ cn-test/
 
 ### 4.2 多协议兼容适配测试
 - **Rot (RocketMQ on TLQ)**：同步 / 异步 / 单向发送、Push / Pull 消费、Tag 过滤。
-- **Aot (AMQP on TLQ)**：Default / Direct / Fanout / Topic 交换机路由与绑定。
+- **Aot (AMQP on TLQ)**：Default / Direct / Fanout / Topic 交换机路由与绑定。Default 用例以 confirm + mandatory 投递，broker 未确认或退回消息时直接判失败并给出原因；AMQP 资源关闭最多等待 3s，超时则强制中断连接，避免 broker 连接卡死时用例被拖到看门狗时限。
 - **Kot (Kafka on TLQ)**：分区生产与 Simple Consumer 拉取。
 - **Mot (MQTT on TLQ)**：QoS 0/1/2 发布与订阅。
 - **Jms (JMS on TLQ)**：JMS 1.1 / 2.0 规范 P2P 与 Pub/Sub。

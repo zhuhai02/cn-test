@@ -20,6 +20,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -38,6 +42,18 @@ public class AotTestServiceImpl {
     /** 队列消费等待：max(5000ms, msgNum × 200ms) */
     private static final long MIN_WAIT_MS = 5000;
     private static final long PER_MSG_WAIT_MS = 200;
+
+    /** publisher confirm 等待上限：broker 既不回 ack 也不回 nack 即判定为未确认 */
+    private static final long CONFIRM_TIMEOUT_MS = 5000;
+
+    /** 资源优雅关闭的最长等待；超过即视为 broker 连接卡死，强制中断连接 */
+    private static final long CLOSE_TIMEOUT_MS = 3000;
+
+    private static final ExecutorService CLOSE_EXECUTOR = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "amqp-resource-close");
+        t.setDaemon(true);
+        return t;
+    });
 
     private final TlqcnProperties tlqcnProperties;
 
@@ -126,13 +142,45 @@ public class AotTestServiceImpl {
         return connection;
     }
 
-    private static void closeQuietly(AutoCloseable closeable, String name) {
-        if (closeable != null) {
+    /**
+     * 有上限的关闭：优雅关闭最多等待 {@link #CLOSE_TIMEOUT_MS}，超时说明 broker 连接卡死（关闭请求得不到回包），
+     * 此时先中断所属连接以唤醒被阻塞的关闭请求，再强制中断该资源，避免用例被关闭动作拖到看门狗。
+     *
+     * @param owner 该资源所属的连接；关闭连接本身时传入连接
+     */
+    private static void closeQuietly(AutoCloseable closeable, String name, Connection owner) {
+        if (closeable == null) {
+            return;
+        }
+        Future<?> closeTask = CLOSE_EXECUTOR.submit(() -> {
             try {
                 closeable.close();
-            } catch (Exception e) {
-                log.warn(PROTOCOL_TEST, "AMQP 资源关闭异常, {}: {}", name, e.toString());
+            } catch (Exception ignored) {
+                // 关闭阶段的异常不参与判定，由调用方按超时策略处理
             }
+        });
+        try {
+            closeTask.get(CLOSE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (Exception e) {
+            log.warn(PROTOCOL_TEST, "AMQP 资源 {} 优雅关闭超时（{}ms），判定 broker 连接卡死，强制中断", name, CLOSE_TIMEOUT_MS);
+            abortQuietly(owner != null ? owner : closeable, name);
+        }
+    }
+
+    /**
+     * 强制中断连接：不等待服务端回包。
+     * 必须用带超时的 {@code abort(timeout)}：无参 {@code abort()} 内部是无超时且不可中断的等待，
+     * 连接卡死时会一直等下去；带超时的版本超时后直接关闭 socket，阻塞在 close 上等待回包的线程会随之被唤醒。
+     */
+    private static void abortQuietly(AutoCloseable closeable, String name) {
+        try {
+            if (closeable instanceof Connection connection) {
+                connection.abort((int) CLOSE_TIMEOUT_MS);
+            } else if (closeable instanceof Channel channel) {
+                channel.getConnection().abort((int) CLOSE_TIMEOUT_MS);
+            }
+        } catch (Exception e) {
+            log.warn(PROTOCOL_TEST, "AMQP 资源强制中断异常, {}: {}", name, e.toString());
         }
     }
 
@@ -256,26 +304,54 @@ public class AotTestServiceImpl {
                         countingConsumer(scope, "DefaultConsumer", msgNum, receivedCount, true, consChannel),
                         consumerTag -> { });
 
-                scope.step(2, 3, "向默认交换机投递 " + msgNum + " 条持久化消息...");
+                // 默认交换机没有显式绑定，必须用 confirm + mandatory 才能判定 broker 是否真的接收并路由了消息：
+                // 不可路由时 broker 应回 basic.return（312 NO_ROUTE），confirm 模式必须回 ack / nack；
+                // 普通 publish 没有任何回执，broker 不投递时只能等到超时才知道
+                AtomicInteger returnedCount = new AtomicInteger(0);
+                pubChannel.confirmSelect();
+                pubChannel.addReturnListener((replyCode, replyText, exchange, routingKey, properties, body) -> {
+                    returnedCount.incrementAndGet();
+                    log.info(PROTOCOL_TEST, "   [broker 退回] routingKey={}, replyCode={} {}", routingKey, replyCode, replyText);
+                });
+
+                scope.step(2, 3, "开启 confirm + mandatory，向默认交换机投递 " + msgNum + " 条持久化消息...");
                 for (int i = 1; i <= msgNum; i++) {
                     String msgId = "amqp-def-" + i;
                     String message = "AMQP协议默认交换机消息，num:" + i + ",time:" + System.currentTimeMillis();
-                    pubChannel.basicPublish("", defaultQueue, persistentProps(msgId), message.getBytes(StandardCharsets.UTF_8));
-                    scope.send(i, msgNum, msgId, message, "defaultExchange");
+                    pubChannel.basicPublish("", defaultQueue, true, persistentProps(msgId), message.getBytes(StandardCharsets.UTF_8));
+                    scope.send(i, msgNum, msgId, message, "defaultExchange(mandatory)");
                 }
 
-                scope.step(3, 3, "等待消费确认与消息完整性核验...");
-                boolean completed = WaitHelper.await(() -> receivedCount.get() >= msgNum, waitMs(msgNum));
+                scope.step(3, 3, "等待 broker 确认（最长 " + CONFIRM_TIMEOUT_MS + "ms）并核验消费完整性...");
+                String failReason = null;
+                try {
+                    if (!pubChannel.waitForConfirms(CONFIRM_TIMEOUT_MS)) {
+                        failReason = CONFIRM_TIMEOUT_MS + "ms 内未收到 broker 的 publisher confirm（broker 未确认接收消息）";
+                    }
+                } catch (java.util.concurrent.TimeoutException e) {
+                    failReason = CONFIRM_TIMEOUT_MS + "ms 内未收到 broker 的 publisher confirm（broker 未确认接收消息）";
+                } catch (Exception e) {
+                    failReason = "等待 publisher confirm 异常: " + e;
+                }
+                int totalReturned = returnedCount.get();
+                if (failReason == null && totalReturned > 0) {
+                    failReason = "broker 退回 " + totalReturned + " 条消息（basic.return，默认交换机未按队列名投递）";
+                }
+                // broker 未确认时连接通常已卡死，不再空等消费
+                boolean completed = failReason == null && WaitHelper.await(() -> receivedCount.get() >= msgNum, waitMs(msgNum));
                 int totalReceived = receivedCount.get();
-                boolean pass = msgNum > 0 && totalReceived == msgNum;
-                String summary = String.format("AMQP 默认交换机路由验证%s: 目标=%d条, 成功消费=%d条",
-                        pass ? "通过" : "未达预期", msgNum, totalReceived);
-                return scope.verdict(pass, summary, String.format("耗时=%dms, vhost=%s, queue=%s, 等待完成=%s",
-                        scope.elapsedMs(), virtualHost, defaultQueue, completed));
+                boolean pass = msgNum > 0 && failReason == null && totalReceived == msgNum;
+                String summary = String.format("AMQP 默认交换机路由验证%s: 目标=%d条, 成功消费=%d条, broker确认=%s, 被退回=%d条",
+                        pass ? "通过" : "未达预期", msgNum, totalReceived, failReason == null ? "已确认" : "未确认", totalReturned);
+                String detail = String.format("耗时=%dms, vhost=%s, queue=%s, 等待完成=%s", scope.elapsedMs(), virtualHost, defaultQueue, completed);
+                if (failReason != null) {
+                    detail = "失败原因: " + failReason + " | " + detail;
+                }
+                return scope.verdict(pass, summary, detail);
             } finally {
-                closeQuietly(consChannel, "ConsumeChannel");
-                closeQuietly(pubChannel, "PublishChannel");
-                closeQuietly(connection, "Connection");
+                closeQuietly(consChannel, "ConsumeChannel", connection);
+                closeQuietly(pubChannel, "PublishChannel", connection);
+                closeQuietly(connection, "Connection", connection);
             }
         });
     }
@@ -352,9 +428,9 @@ public class AotTestServiceImpl {
                 return scope.verdict(pass, summary, String.format("耗时=%dms, vhost=%s, exchange=%s, routingKey=%s, unmatchedKey=%s, 等待完成=%s",
                         scope.elapsedMs(), virtualHost, directExchange, directRoutingKey, unmatchedKey, completed));
             } finally {
-                closeQuietly(consChannel, "ConsumeChannel");
-                closeQuietly(pubChannel, "PublishChannel");
-                closeQuietly(connection, "Connection");
+                closeQuietly(consChannel, "ConsumeChannel", connection);
+                closeQuietly(pubChannel, "PublishChannel", connection);
+                closeQuietly(connection, "Connection", connection);
             }
         });
     }
@@ -431,10 +507,10 @@ public class AotTestServiceImpl {
                 return scope.verdict(pass, summary, String.format("耗时=%dms, vhost=%s, exchange=%s, queueA=%s, queueB=%s, 等待完成=%s",
                         scope.elapsedMs(), virtualHost, fanoutExchange, fanoutQueueA, fanoutQueueB, completed));
             } finally {
-                closeQuietly(consChannelA, "ConsumeChannelA");
-                closeQuietly(consChannelB, "ConsumeChannelB");
-                closeQuietly(pubChannel, "PublishChannel");
-                closeQuietly(connection, "Connection");
+                closeQuietly(consChannelA, "ConsumeChannelA", connection);
+                closeQuietly(consChannelB, "ConsumeChannelB", connection);
+                closeQuietly(pubChannel, "PublishChannel", connection);
+                closeQuietly(connection, "Connection", connection);
             }
         });
     }
@@ -513,9 +589,9 @@ public class AotTestServiceImpl {
                 return scope.verdict(pass, summary, String.format("耗时=%dms, vhost=%s, exchange=%s, boundPattern=%s, publishKey=%s, 等待完成=%s",
                         scope.elapsedMs(), virtualHost, topicExchange, patternToTest, matchedKey, completed));
             } finally {
-                closeQuietly(consChannel, "ConsumeChannel");
-                closeQuietly(pubChannel, "PublishChannel");
-                closeQuietly(connection, "Connection");
+                closeQuietly(consChannel, "ConsumeChannel", connection);
+                closeQuietly(pubChannel, "PublishChannel", connection);
+                closeQuietly(connection, "Connection", connection);
             }
         });
     }

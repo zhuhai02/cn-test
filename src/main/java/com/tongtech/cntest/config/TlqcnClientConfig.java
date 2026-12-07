@@ -25,9 +25,13 @@ public class TlqcnClientConfig {
                 || tlqcnProperties.getClient().getServiceHttpUrl().isBlank()) {
             return null;
         }
-        return TlqcnAdmin.builder()
-                .serviceHttpUrl(tlqcnProperties.getClient().getServiceHttpUrl().trim())
-                .build();
+        var builder = TlqcnAdmin.builder()
+                .serviceHttpUrl(tlqcnProperties.getClient().getServiceHttpUrl().trim());
+        TlqcnProperties.Authentication auth = tlqcnProperties.getClient().getAuthentication();
+        if (auth != null && auth.isEnabled() && auth.getToken() != null && !auth.getToken().isBlank()) {
+            builder.authentication(AuthenticationFactory.token(auth.getToken()));
+        }
+        return builder.build();
     }
 
     /**
@@ -38,17 +42,19 @@ public class TlqcnClientConfig {
      */
     @Bean
     public TlqcnClient tlqcnClient() throws TlqcnClientException {
-        if (tlqcnProperties.getClient() == null || tlqcnProperties.getClient().getServiceUrl() == null) {
+        if (tlqcnProperties == null || tlqcnProperties.getClient() == null
+                || tlqcnProperties.getClient().getServiceUrl() == null
+                || tlqcnProperties.getClient().getServiceUrl().isBlank()) {
             return null;
         }
         ClientBuilder builder = TlqcnClient.builder()
                 // 配置TongLINK/Q-CN服务器地址
-                .serviceUrl(tlqcnProperties.getClient().getServiceUrl());
+                .serviceUrl(tlqcnProperties.getClient().getServiceUrl().trim());
 
         // 配置认证
-        if (tlqcnProperties.getClient().getAuthentication().isEnabled()) {
-            builder.authentication(
-                    AuthenticationFactory.token(tlqcnProperties.getClient().getAuthentication().getToken()));
+        TlqcnProperties.Authentication auth = tlqcnProperties.getClient().getAuthentication();
+        if (auth != null && auth.isEnabled() && auth.getToken() != null && !auth.getToken().isBlank()) {
+            builder.authentication(AuthenticationFactory.token(auth.getToken()));
         }
 
         // 配置io线程数，默认为CPU核数。

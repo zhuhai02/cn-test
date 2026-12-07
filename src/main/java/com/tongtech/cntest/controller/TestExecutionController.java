@@ -91,6 +91,9 @@ public class TestExecutionController {
             @RequestParam(value = "runId", required = false) String runId,
             @RequestParam(value = "format", defaultValue = "md") String format) {
         TestReportService.RunView view = reportService.buildView(runId);
+        if (view == null) {
+            return ResponseEntity.notFound().build();
+        }
         String id = view.run.getRunId();
         boolean html = "html".equalsIgnoreCase(format);
         String content = html ? reportService.toHtml(view) : reportService.toMarkdown(view);
@@ -112,12 +115,13 @@ public class TestExecutionController {
         if (testRunnerService.getCaseMeta(caseKey) == null) {
             return ResponseEntity.badRequest().body(Collections.singletonMap("message", "未找到用例: " + caseKey));
         }
-        if (testRunnerService.isBusy()) {
-            return ResponseEntity.badRequest().body(Collections.singletonMap("message", "当前已有测试任务在执行中，请等待完成"));
-        }
 
         Map<String, Object> overrideParams = (request != null) ? request.getOverrideParams() : Collections.emptyMap();
-        testRunnerService.runSingleCase(caseKey, overrideParams);
+        java.util.concurrent.CompletableFuture<Void> future = testRunnerService.runSingleCase(caseKey, overrideParams);
+        ResponseEntity<Map<String, Object>> rejected = checkImmediateRejection(future);
+        if (rejected != null) {
+            return rejected;
+        }
 
         Map<String, Object> resp = new HashMap<>();
         resp.put("message", "用例已启动执行");
@@ -128,34 +132,52 @@ public class TestExecutionController {
     /**
      * 批量执行选中的用例（支持纯列表或携带参数重载的对象）
      */
-    @SuppressWarnings("unchecked")
     @PostMapping("/run-batch")
-    public ResponseEntity<Map<String, Object>> runBatchCases(@RequestBody Object body) {
-        List<String> caseKeys = null;
+    public ResponseEntity<Map<String, Object>> runBatchCases(@RequestBody(required = false) Object body) {
+        List<String> caseKeys = new ArrayList<>();
         Map<String, Map<String, Object>> caseOverrides = null;
 
-        if (body instanceof List) {
-            caseKeys = (List<String>) body;
-        } else if (body instanceof Map) {
-            Map<?, ?> map = (Map<?, ?>) body;
+        if (body instanceof List<?> list) {
+            for (Object item : list) {
+                if (item instanceof String s && !s.isBlank()) {
+                    caseKeys.add(s);
+                }
+            }
+        } else if (body instanceof Map<?, ?> map) {
             Object keysObj = map.get("caseKeys");
-            if (keysObj instanceof List) {
-                caseKeys = (List<String>) keysObj;
+            if (keysObj instanceof List<?> list) {
+                for (Object item : list) {
+                    if (item instanceof String s && !s.isBlank()) {
+                        caseKeys.add(s);
+                    }
+                }
             }
             Object overridesObj = map.get("caseOverrides");
-            if (overridesObj instanceof Map) {
-                caseOverrides = (Map<String, Map<String, Object>>) overridesObj;
+            if (overridesObj instanceof Map<?, ?> rawOverrides) {
+                caseOverrides = new LinkedHashMap<>();
+                for (Map.Entry<?, ?> entry : rawOverrides.entrySet()) {
+                    if (entry.getKey() instanceof String k && entry.getValue() instanceof Map<?, ?> paramMap) {
+                        Map<String, Object> cleanParams = new LinkedHashMap<>();
+                        for (Map.Entry<?, ?> pe : paramMap.entrySet()) {
+                            if (pe.getKey() instanceof String pk) {
+                                cleanParams.put(pk, pe.getValue());
+                            }
+                        }
+                        caseOverrides.put(k, cleanParams);
+                    }
+                }
             }
         }
 
-        if (caseKeys == null || caseKeys.isEmpty()) {
+        if (caseKeys.isEmpty()) {
             return ResponseEntity.badRequest().body(Collections.singletonMap("message", "用例列表不能为空"));
         }
-        if (testRunnerService.isBusy()) {
-            return ResponseEntity.badRequest().body(Collections.singletonMap("message", "当前已有测试任务在执行中，请等待完成"));
-        }
 
-        testRunnerService.runBatchCases(caseKeys, caseOverrides);
+        java.util.concurrent.CompletableFuture<Void> future = testRunnerService.runBatchCases(caseKeys, caseOverrides);
+        ResponseEntity<Map<String, Object>> rejected = checkImmediateRejection(future);
+        if (rejected != null) {
+            return rejected;
+        }
         return ResponseEntity.ok(Collections.singletonMap("message", "已批量启动 " + caseKeys.size() + " 个用例"));
     }
 
@@ -164,27 +186,28 @@ public class TestExecutionController {
      */
     @PostMapping("/run-all")
     public ResponseEntity<Map<String, Object>> runAllEnabledCases() {
-        if (testRunnerService.isBusy()) {
-            return ResponseEntity.badRequest().body(Collections.singletonMap("message", "当前已有测试任务在执行中，请等待完成"));
+        java.util.concurrent.CompletableFuture<Void> future = testRunnerService.runAllEnabledCases();
+        ResponseEntity<Map<String, Object>> rejected = checkImmediateRejection(future);
+        if (rejected != null) {
+            return rejected;
         }
-
-        testRunnerService.runAllEnabledCases();
         return ResponseEntity.ok(Collections.singletonMap("message", "已启动所有开启的用例"));
     }
 
     /**
-     * 一键重跑当前所有失败用例
+     * 一键重跑当前所有失败用例（沿用原覆盖参数并标记为 RERUN_FAILED）
      */
     @PostMapping("/run-failed")
     public ResponseEntity<Map<String, Object>> runFailedCases() {
-        if (testRunnerService.isBusy()) {
-            return ResponseEntity.badRequest().body(Collections.singletonMap("message", "当前已有测试任务在执行中，请等待完成"));
-        }
         List<String> failedKeys = testRunnerService.getFailedCaseKeys();
         if (failedKeys.isEmpty()) {
             return ResponseEntity.ok(Collections.singletonMap("message", "当前暂无失败用例，无需重跑"));
         }
-        testRunnerService.runBatchCases(failedKeys);
+        java.util.concurrent.CompletableFuture<Void> future = testRunnerService.runFailedCases();
+        ResponseEntity<Map<String, Object>> rejected = checkImmediateRejection(future);
+        if (rejected != null) {
+            return rejected;
+        }
         Map<String, Object> resp = new HashMap<>();
         resp.put("message", "已启动重跑 " + failedKeys.size() + " 个失败用例");
         resp.put("caseKeys", failedKeys);
@@ -208,8 +231,27 @@ public class TestExecutionController {
      */
     @PostMapping("/clear")
     public ResponseEntity<Map<String, Object>> clearResults() {
+        if (testRunnerService.isBusy()) {
+            return ResponseEntity.badRequest().body(Collections.singletonMap("message", "测试执行中禁止清空结果看板，请先停止或等待完成"));
+        }
         testResultRegistry.clearResults();
         return ResponseEntity.ok(Collections.singletonMap("message", "结果看板已清空"));
+    }
+
+    private ResponseEntity<Map<String, Object>> checkImmediateRejection(java.util.concurrent.CompletableFuture<Void> future) {
+        if (future != null && future.isCompletedExceptionally()) {
+            try {
+                future.getNow(null);
+            } catch (java.util.concurrent.CompletionException ex) {
+                Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                String msg = cause.getMessage() != null ? cause.getMessage() : "启动测试失败";
+                return ResponseEntity.badRequest().body(Collections.singletonMap("message", msg));
+            } catch (Exception ex) {
+                return ResponseEntity.badRequest().body(Collections.singletonMap("message",
+                        ex.getMessage() != null ? ex.getMessage() : "启动测试失败"));
+            }
+        }
+        return null;
     }
 }
 

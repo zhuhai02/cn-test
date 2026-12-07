@@ -98,6 +98,7 @@ public class PerfTxCases extends PerfTestSupport {
             List<TlqcnClient> activeTxClients = new CopyOnWriteArrayList<>();
             List<Producer<byte[]>> activeProducers = new CopyOnWriteArrayList<>();
             List<Consumer<byte[]>> activeConsumers = new CopyOnWriteArrayList<>();
+            List<Future<?>> workerFutures = new CopyOnWriteArrayList<>();
             int totalProducerWorkers = actualProducerNum * threadsPerProducer;
             CountDownLatch producerLatch = new CountDownLatch(totalProducerWorkers);
 
@@ -107,7 +108,7 @@ public class PerfTxCases extends PerfTestSupport {
             long consumeEndTime = testStartTime;
 
             try {
-            logPerfStep(1, 3, "启动 " + actualProducerNum + " 个事务生产者实例(" + totalProducerWorkers + " 工作线程)...");
+            logPerfStep(1, 3, "初始化 " + actualProducerNum + " 个事务生产者实例(" + totalProducerWorkers + " 工作线程)...");
 
             for (int p = 0; p < actualProducerNum; p++) {
                 TlqcnClient txClient;
@@ -116,9 +117,6 @@ public class PerfTxCases extends PerfTestSupport {
                     activeTxClients.add(txClient);
                 } catch (Exception e) {
                     markClientFailure("创建事务客户端异常 (" + (p + 1) + "/" + actualProducerNum + "): " + e.getMessage(), e);
-                    for (int t = 0; t < threadsPerProducer; t++) {
-                        producerLatch.countDown();
-                    }
                     break;
                 }
 
@@ -126,7 +124,7 @@ public class PerfTxCases extends PerfTestSupport {
                 try {
                     producer = txClient.newProducer(Schema.BYTES)
                             .topic(topic)
-                            .sendTimeout(0, TimeUnit.SECONDS)
+                            .sendTimeout(30, TimeUnit.SECONDS)
                             .batchingMaxPublishDelay(batchingMaxPublishDelay, TimeUnit.MILLISECONDS)
                             .batchingMaxMessages(batchingMaxMessages)
                             .batchingMaxBytes(5 * 1024 * 1024)
@@ -135,16 +133,7 @@ public class PerfTxCases extends PerfTestSupport {
                     activeProducers.add(producer);
                 } catch (Exception e) {
                     markClientFailure("创建事务 Producer 异常 (" + (p + 1) + "/" + actualProducerNum + "): " + e.getMessage(), e);
-                    for (int t = 0; t < threadsPerProducer; t++) {
-                        producerLatch.countDown();
-                    }
                     break;
-                }
-
-                final TlqcnClient currentTxClient = txClient;
-                final Producer<byte[]> currentProducer = producer;
-                for (int t = 0; t < threadsPerProducer; t++) {
-                    perfTestExecutorService.execute(() -> runTxWorker(currentTxClient, currentProducer, payloadSize, producerLatch));
                 }
             }
 
@@ -154,34 +143,41 @@ public class PerfTxCases extends PerfTestSupport {
                 if (consumeAfterSend) {
                     startMetricsReporter();
                     produceStartTime = System.currentTimeMillis();
-                    long producePhaseTime = testTime / 2;
+                    for (int p = 0; p < activeProducers.size(); p++) {
+                        final TlqcnClient currentTxClient = activeTxClients.get(p);
+                        final Producer<byte[]> currentProducer = activeProducers.get(p);
+                        for (int t = 0; t < threadsPerProducer; t++) {
+                            workerFutures.add(perfTestExecutorService.submit(
+                                    () -> runTxWorker(currentTxClient, currentProducer, payloadSize, producerLatch)));
+                        }
+                    }
+                    long producePhaseTime = actualConsumerNum > 0 ? (testTime / 2) : testTime;
                     logPerfStep(2, 3, "先生产后消费模式: 计划先生产 " + (producePhaseTime / 1000) + " 秒...");
                     sleepWithCancelCheck(producePhaseTime, () -> isClientFailed.get() || isProduceStop.get());
+                    boolean cancelled = Thread.currentThread().isInterrupted();
                     isProduceStop.set(true);
                     produceEndTime = System.currentTimeMillis();
 
-                    try {
-                        producerLatch.await(5, TimeUnit.SECONDS);
-                    } catch (InterruptedException ignored) {
+                    awaitAndCancelWorkers(workerFutures, producerLatch, 5);
+                    if (Thread.currentThread().isInterrupted()) {
+                        cancelled = true;
                     }
                     closeProducers(activeProducers);
                     closeTxClients(activeTxClients);
 
-                    if (!isClientFailed.get()) {
+                    if (!cancelled && !isClientFailed.get() && actualConsumerNum > 0) {
                         long intervalWait = Math.min(caseInterval > 0 ? caseInterval : 2000, 2000);
                         sleepWithCancelCheck(intervalWait, isClientFailed::get);
 
-                        if (!isClientFailed.get()) {
+                        if (!Thread.currentThread().isInterrupted() && !isClientFailed.get()) {
                             long consumePhaseTime = testTime / 2;
                             logPerfStep(2, 3, "先生产后消费模式: 启动 " + actualConsumerNum + " 个消费者拉取消息 (计划时长 " + (consumePhaseTime / 1000) + " 秒)...");
                             consumeStartTime = System.currentTimeMillis();
-                            if (actualConsumerNum > 0) {
-                                activeConsumers.addAll(startConsumers(actualConsumerNum, syncAck));
-                                if (activeConsumers.size() < actualConsumerNum) {
-                                    markClientFailure("先生产后消费模式消费者客户端创建失败 (期望: " + actualConsumerNum + ", 实际成功: " + activeConsumers.size() + ")", null);
-                                }
+                            activeConsumers.addAll(startConsumers(actualConsumerNum, syncAck));
+                            if (activeConsumers.size() < actualConsumerNum) {
+                                markClientFailure("先生产后消费模式消费者客户端创建失败 (期望: " + actualConsumerNum + ", 实际成功: " + activeConsumers.size() + ")", null);
                             }
-                            if (!isClientFailed.get()) {
+                            if (!Thread.currentThread().isInterrupted() && !isClientFailed.get()) {
                                 sleepWithCancelCheck(consumePhaseTime, () -> isClientFailed.get() || isConsumeStop.get());
                             }
                             isConsumeStop.set(true);
@@ -190,7 +186,7 @@ public class PerfTxCases extends PerfTestSupport {
                         }
                     }
                 } else {
-                    // 并发模式: 先尝试启动消费者
+                    // 并发模式: 先启动消费者，再统一启动事务生产者与计时起点
                     if (actualConsumerNum > 0) {
                         activeConsumers.addAll(startConsumers(actualConsumerNum, syncAck));
                         if (activeConsumers.size() < actualConsumerNum) {
@@ -201,7 +197,15 @@ public class PerfTxCases extends PerfTestSupport {
                     if (!isClientFailed.get()) {
                         startMetricsReporter();
                         produceStartTime = System.currentTimeMillis();
-                        consumeStartTime = System.currentTimeMillis();
+                        consumeStartTime = produceStartTime;
+                        for (int p = 0; p < activeProducers.size(); p++) {
+                            final TlqcnClient currentTxClient = activeTxClients.get(p);
+                            final Producer<byte[]> currentProducer = activeProducers.get(p);
+                            for (int t = 0; t < threadsPerProducer; t++) {
+                                workerFutures.add(perfTestExecutorService.submit(
+                                        () -> runTxWorker(currentTxClient, currentProducer, payloadSize, producerLatch)));
+                            }
+                        }
                         logPerfStep(2, 3, "并发事务生产与消费运行中 (计划时长 " + (testTime / 1000) + " 秒)...");
                         sleepWithCancelCheck(testTime, () -> isClientFailed.get() || isProduceStop.get() || isConsumeStop.get());
                     }
@@ -210,10 +214,7 @@ public class PerfTxCases extends PerfTestSupport {
                     isConsumeStop.set(true);
                     consumeEndTime = System.currentTimeMillis();
 
-                    try {
-                        producerLatch.await(5, TimeUnit.SECONDS);
-                    } catch (InterruptedException ignored) {
-                    }
+                    awaitAndCancelWorkers(workerFutures, workerFutures.isEmpty() ? null : producerLatch, 5);
                     closeProducers(activeProducers);
                     closeTxClients(activeTxClients);
                     closeConsumers(activeConsumers);
@@ -222,6 +223,7 @@ public class PerfTxCases extends PerfTestSupport {
             } finally {
             isProduceStop.set(true);
             isConsumeStop.set(true);
+            awaitAndCancelWorkers(workerFutures, null, 0);
             logPerfStep(3, 3, "停止发送与消费，等待资源回收并汇总性能指标...");
             closeProducers(activeProducers);
             closeTxClients(activeTxClients);
@@ -229,7 +231,6 @@ public class PerfTxCases extends PerfTestSupport {
             stopMetricsReporter();
             }
 
-            long totalTestDuration = System.currentTimeMillis() - testStartTime;
             long totalProduced = produceNum.get();
             long totalConsumed = consumerNumCount.get();
             long sendFails = sendFailCount.get();
@@ -275,21 +276,27 @@ public class PerfTxCases extends PerfTestSupport {
                 try {
                     txn = txClient.newTransaction()
                             .withTransactionTimeout(30, TimeUnit.SECONDS)
-                            .build().get();
+                            .build().get(15, TimeUnit.SECONDS);
                     producer.newMessage(txn).value(payload).send();
-                    txn.commit().get();
+                    txn.commit().get(15, TimeUnit.SECONDS);
 
                     long costNs = System.nanoTime() - startNs;
                     recordLatency(costNs);
                     messagesSent.increment();
                     bytesSent.add(msgSize);
                     produceNum.incrementAndGet();
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
                 } catch (Exception e) {
+                    if (isProduceStop.get() || Thread.currentThread().isInterrupted()) {
+                        break;
+                    }
                     sendFailCount.incrementAndGet();
                     producerLog.error(PERF_PRODUCER_TEST, "事务消息生产提交异常: {}", e.getMessage(), e);
                     if (txn != null) {
                         try {
-                            txn.abort().get();
+                            txn.abort().get(10, TimeUnit.SECONDS);
                         } catch (Exception abortEx) {
                             producerLog.warn(PERF_PRODUCER_TEST, "事务回滚异常: {}", abortEx.getMessage());
                         }

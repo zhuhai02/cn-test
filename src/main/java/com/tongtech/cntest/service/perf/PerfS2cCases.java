@@ -112,6 +112,7 @@ public class PerfS2cCases extends PerfTestSupport {
 
             List<Producer<byte[]>> activeProducers = new CopyOnWriteArrayList<>();
             List<Consumer<byte[]>> activeConsumers = new CopyOnWriteArrayList<>();
+            List<Future<?>> workerFutures = new CopyOnWriteArrayList<>();
             int totalProducerWorkers = actualProducerNum * threadsPerProducer;
             CountDownLatch producerLatch = new CountDownLatch(totalProducerWorkers);
 
@@ -121,27 +122,22 @@ public class PerfS2cCases extends PerfTestSupport {
             long consumeEndTime = testStartTime;
 
             try {
-            logPerfStep(1, 3, "启动 " + actualProducerNum + " 个生产者实例(" + totalProducerWorkers + " 工作线程)与 "
+            logPerfStep(1, 3, "初始化 " + actualProducerNum + " 个生产者实例(" + totalProducerWorkers + " 工作线程)与 "
                     + actualConsumerNum + " 个实时消费者实例...");
 
             for (int p = 0; p < actualProducerNum; p++) {
                 Producer<byte[]> producer = createProducer();
                 if (producer == null) {
                     markClientFailure("创建同步 Producer 失败 (" + (p + 1) + "/" + actualProducerNum + ")", null);
-                    for (int t = 0; t < threadsPerProducer; t++) {
-                        producerLatch.countDown();
-                    }
                     break;
                 }
                 activeProducers.add(producer);
-                for (int t = 0; t < threadsPerProducer; t++) {
-                    perfTestExecutorService.execute(() -> runSyncWorker(producer, payloadSize, producerLatch));
-                }
             }
 
             if (isClientFailed.get() || activeProducers.size() < actualProducerNum) {
                 markClientFailure("生产者初始化未全部就绪 (成功: " + activeProducers.size() + "/" + actualProducerNum + ")", null);
             } else {
+                // 先启动实时消费者并订阅就绪，再启动生产者发送与计时起点，避免冷启动堆积污染 S2C 时延
                 activeConsumers.addAll(startConsumers(actualConsumerNum, syncAck));
                 if (activeConsumers.size() < actualConsumerNum) {
                     markClientFailure("消费者客户端创建失败 (期望: " + actualConsumerNum + ", 实际成功: " + activeConsumers.size() + ")", null);
@@ -150,7 +146,12 @@ public class PerfS2cCases extends PerfTestSupport {
                 if (!isClientFailed.get()) {
                     startMetricsReporter();
                     produceStartTime = System.currentTimeMillis();
-                    consumeStartTime = System.currentTimeMillis();
+                    consumeStartTime = produceStartTime;
+                    for (Producer<byte[]> producer : activeProducers) {
+                        for (int t = 0; t < threadsPerProducer; t++) {
+                            workerFutures.add(perfTestExecutorService.submit(() -> runSyncWorker(producer, payloadSize, producerLatch)));
+                        }
+                    }
                     logPerfStep(2, 3, "并发生产与消费运行中 (计划时长 " + (testTime / 1000) + " 秒，实时采集端到端 S2C 时延)...");
                     sleepWithCancelCheck(testTime, () -> isClientFailed.get() || isProduceStop.get() || isConsumeStop.get());
                 }
@@ -159,16 +160,14 @@ public class PerfS2cCases extends PerfTestSupport {
                 isConsumeStop.set(true);
                 consumeEndTime = System.currentTimeMillis();
 
-                try {
-                    producerLatch.await(5, TimeUnit.SECONDS);
-                } catch (InterruptedException ignored) {
-                }
+                awaitAndCancelWorkers(workerFutures, workerFutures.isEmpty() ? null : producerLatch, 5);
                 closeProducers(activeProducers);
                 closeConsumers(activeConsumers);
             }
             } finally {
             isProduceStop.set(true);
             isConsumeStop.set(true);
+            awaitAndCancelWorkers(workerFutures, null, 0);
             logPerfStep(3, 3, "停止发送与消费，等待资源回收并汇总端到端时延指标...");
             closeProducers(activeProducers);
             closeConsumers(activeConsumers);
@@ -176,7 +175,6 @@ public class PerfS2cCases extends PerfTestSupport {
             this.currentS2cThresholdMs = this.s2cRtThresholdMs;
             }
 
-            long totalTestDuration = System.currentTimeMillis() - testStartTime;
             long totalProduced = produceNum.get();
             long totalConsumed = consumerNumCount.get();
             long sendFails = sendFailCount.get();
@@ -193,20 +191,18 @@ public class PerfS2cCases extends PerfTestSupport {
             double finalS2cP99Ms = 0.0;
             long totalS2c = globalS2cCount.sum();
             if (totalS2c > 0) {
-            finalS2cAvgMs = (double) globalS2cTotalNs.sum() / totalS2c / 1_000_000.0;
+                finalS2cAvgMs = (double) globalS2cTotalNs.sum() / totalS2c / 1_000_000.0;
             }
-            List<Long> allS2cList = new ArrayList<>();
-            Long item;
-            while ((item = allTimeS2cSamples.poll()) != null) {
-            allS2cList.add(item);
-            }
+            List<Long> allS2cList = snapshotAllTimeS2cSamples();
             if (!allS2cList.isEmpty()) {
-            Collections.sort(allS2cList);
-            int p99Idx = (int) Math.min(allS2cList.size() - 1, Math.ceil(allS2cList.size() * 0.99) - 1);
-            finalS2cP99Ms = allS2cList.get(Math.max(0, p99Idx)) / 1_000_000.0;
+                Collections.sort(allS2cList);
+                int p99Idx = (int) Math.min(allS2cList.size() - 1, Math.ceil(allS2cList.size() * 0.99) - 1);
+                finalS2cP99Ms = allS2cList.get(Math.max(0, p99Idx)) / 1_000_000.0;
             }
 
-            boolean rtCompliant = !validateLatency || ((finalS2cP99Ms < effectiveThreshold) && (finalS2cAvgMs < effectiveThreshold));
+            boolean hasS2cSamples = totalS2c > 0 && !allS2cList.isEmpty();
+            boolean rtCompliant = !validateLatency
+                    || (hasS2cSamples && (finalS2cP99Ms < effectiveThreshold) && (finalS2cAvgMs < effectiveThreshold));
             boolean pass = !isClientFailed.get() && (totalProduced > 0) && (sendFails == 0) && (totalConsumed > 0) && rtCompliant;
 
             String summary;

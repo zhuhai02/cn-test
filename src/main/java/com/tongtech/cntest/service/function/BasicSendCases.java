@@ -77,6 +77,7 @@ public class BasicSendCases extends FunctionTestSupport {
             Producer<Long> producer = null;
             List<Consumer<Long>> consumers = new ArrayList<>();
             AtomicInteger receivedCount = new AtomicInteger(0);
+            Set<Long> receivedValues = ConcurrentHashMap.newKeySet();
             AtomicInteger sendSuccessCount = new AtomicInteger(0);
             AtomicInteger sendFailCount = new AtomicInteger(0);
 
@@ -90,6 +91,9 @@ public class BasicSendCases extends FunctionTestSupport {
                             .subscriptionType(SubscriptionType.Shared)
                             .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                             .messageListener((cons, msg) -> {
+                                if (msg.getValue() != null) {
+                                    receivedValues.add(msg.getValue());
+                                }
                                 int curr = receivedCount.incrementAndGet();
                                 scope.receive(curr, actualMsgNum,
                                         cons.getConsumerName(), msg.getMessageId(), msg.getValue(), null);
@@ -125,13 +129,14 @@ public class BasicSendCases extends FunctionTestSupport {
 
                 scope.step(3, 3, "等待消费端拉取并核验消息完整性...");
                 long deadline = System.currentTimeMillis() + 10_000;
-                while (receivedCount.get() < actualMsgNum && System.currentTimeMillis() < deadline) {
+                while (receivedValues.size() < actualMsgNum && System.currentTimeMillis() < deadline) {
                     Thread.sleep(200);
                 }
 
                 long duration = scope.elapsedMs();
                 double avgCost = sendSuccessCount.get() > 0 ? (double) totalSendTime / sendSuccessCount.get() : 0;
-                boolean pass = (sendSuccessCount.get() == actualMsgNum) && (receivedCount.get() == actualMsgNum);
+                boolean pass = actualMsgNum > 0 && (sendSuccessCount.get() == actualMsgNum)
+                        && (receivedValues.size() == actualMsgNum);
                 String summary = String.format("同步发送验证%s: 发送成功=%d/%d, 失败=%d, 消费接收=%d/%d, 平均发送耗时=%.2fms",
                         pass ? "通过" : "未达预期", sendSuccessCount.get(), actualMsgNum, sendFailCount.get(),
                         receivedCount.get(), actualMsgNum, avgCost);
@@ -175,6 +180,7 @@ public class BasicSendCases extends FunctionTestSupport {
             Producer<Long> producer = null;
             List<Consumer<Long>> consumers = new ArrayList<>();
             AtomicInteger receivedCount = new AtomicInteger(0);
+            Set<Long> receivedValues = ConcurrentHashMap.newKeySet();
             AtomicInteger sendSuccessCount = new AtomicInteger(0);
             AtomicInteger sendFailCount = new AtomicInteger(0);
 
@@ -188,6 +194,9 @@ public class BasicSendCases extends FunctionTestSupport {
                             .subscriptionType(SubscriptionType.Shared)
                             .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                             .messageListener((cons, msg) -> {
+                                if (msg.getValue() != null) {
+                                    receivedValues.add(msg.getValue());
+                                }
                                 int curr = receivedCount.incrementAndGet();
                                 scope.receive(curr, actualMsgNum,
                                         cons.getConsumerName(), msg.getMessageId(), msg.getValue(), null);
@@ -205,7 +214,7 @@ public class BasicSendCases extends FunctionTestSupport {
                 consumers.forEach(c -> WaitHelper.awaitSubscriptionReady(log, FUNCTION_TEST, c, 5000));
                 scope.step(2, 3, "并发异步发送 " + actualMsgNum + " 条消息...");
                 producer = createProducer(asyncTopic, Schema.INT64);
-                CountDownLatch sendLatch = new CountDownLatch(actualMsgNum);
+                CountDownLatch sendLatch = new CountDownLatch(Math.max(0, actualMsgNum));
 
                 for (long i = 0; i < actualMsgNum; i++) {
                     long finalI = i;
@@ -230,13 +239,13 @@ public class BasicSendCases extends FunctionTestSupport {
 
                 scope.step(3, 3, "等待消费端拉取并核验消息完整性...");
                 long deadline = System.currentTimeMillis() + 10_000;
-                while (receivedCount.get() < actualMsgNum && System.currentTimeMillis() < deadline) {
+                while (receivedValues.size() < actualMsgNum && System.currentTimeMillis() < deadline) {
                     Thread.sleep(200);
                 }
 
                 long duration = scope.elapsedMs();
-                boolean pass = allSendCompleted && (sendSuccessCount.get() == actualMsgNum)
-                        && (receivedCount.get() == actualMsgNum);
+                boolean pass = actualMsgNum > 0 && allSendCompleted && (sendSuccessCount.get() == actualMsgNum)
+                        && (receivedValues.size() == actualMsgNum);
                 String summary = String.format("异步发送验证%s: 发送成功=%d/%d, 发送失败=%d, 消费接收=%d/%d",
                         pass ? "通过" : "未达预期", sendSuccessCount.get(), actualMsgNum, sendFailCount.get(),
                         receivedCount.get(), actualMsgNum);
@@ -327,7 +336,7 @@ public class BasicSendCases extends FunctionTestSupport {
                     avgCostMs = (double) sumNs / sendCosts.size() / 1_000_000.0;
                 }
                 boolean nonBlockingPass = avgCostMs < 5.0;
-                boolean receivePass = (receivedCount == onewayMsgCount);
+                boolean receivePass = onewayMsgCount > 0 && (receivedCount == onewayMsgCount);
                 boolean pass = nonBlockingPass && receivePass;
                 long duration = scope.elapsedMs();
 
@@ -395,10 +404,11 @@ public class BasicSendCases extends FunctionTestSupport {
                         int curr = receiveCount.incrementAndGet();
                         scope.receive(curr, batchSize, "batch_consumer",
                                 msg.getMessageId(), msg.getValue(), null);
-                        receiveLatch.countDown();
                         try {
                             cons.acknowledge(msg);
                         } catch (TlqcnClientException ignored) {
+                        } finally {
+                            receiveLatch.countDown();
                         }
                     })
                     .subscribe();
@@ -490,6 +500,7 @@ public class BasicSendCases extends FunctionTestSupport {
             scope.step(4, 4, "消费压缩主题，逐条比对解压后的内容...");
             Consumer<byte[]> consumer = null;
             AtomicInteger receivedCount = new AtomicInteger(0);
+            Set<Integer> matchedIndices = ConcurrentHashMap.newKeySet();
             AtomicInteger mismatchCount = new AtomicInteger(0);
             try {
                 consumer = tlqcnClient.newConsumer(Schema.BYTES)
@@ -503,7 +514,9 @@ public class BasicSendCases extends FunctionTestSupport {
                             int idx = parsePayloadIndex(data);
                             boolean same = idx >= 0 && idx < count && Arrays.equals(data, payloads.get(idx));
                             int curr = receivedCount.incrementAndGet();
-                            if (!same) {
+                            if (same) {
+                                matchedIndices.add(idx);
+                            } else {
                                 mismatchCount.incrementAndGet();
                             }
                             scope.receive(curr, count, cons.getConsumerName(), msg.getMessageId(),
@@ -516,9 +529,9 @@ public class BasicSendCases extends FunctionTestSupport {
                         })
                         .subscribe();
                 WaitHelper.awaitSubscriptionReady(log, FUNCTION_TEST, consumer, 5000);
-                WaitHelper.await(() -> receivedCount.get() >= count, 15000);
+                WaitHelper.await(() -> matchedIndices.size() >= count, 15000);
 
-                boolean integrityPass = (receivedCount.get() == count) && (mismatchCount.get() == 0);
+                boolean integrityPass = count > 0 && (matchedIndices.size() == count) && (mismatchCount.get() == 0);
                 // 压缩生效取证：同一批消息，压缩后 Broker 入站字节应明显低于不压缩（压缩比 ≥ minRatio）
                 boolean statsPass = (plainBytesIn > 0) && (zipBytesIn > 0)
                         && (plainStats.getMsgInCounter() >= count) && (zipStats.getMsgInCounter() >= count);

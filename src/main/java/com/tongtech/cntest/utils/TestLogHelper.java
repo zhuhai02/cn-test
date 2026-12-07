@@ -232,11 +232,37 @@ public class TestLogHelper {
     }
 
     /**
-     * 输出用例断言判定结论
+     * 输出用例断言判定结论（记录至当前判定上下文并打印日志）
      */
     public static void logVerdict(Logger log, Marker marker, String caseCode, String caseName, boolean pass,
             String summary, String detail) {
         current().add(pass, summary != null ? summary : (pass ? "通过" : "未通过"), detail);
+        logVerdictOnly(log, marker, caseCode, caseName, pass, summary, detail);
+    }
+
+    /**
+     * 仅当 owner 仍为当前绑定上下文（或 owner==null 时走兼容兜底）才记录判定，避免被看门狗熔断的旧线程污染下一用例。
+     * @return true 表示已成功写入并输出；false 表示上下文已切换，已忽略
+     */
+    public static boolean logVerdictIfOwner(CaseContext owner, Logger log, Marker marker, String caseCode,
+            String caseName, boolean pass, String summary, String detail) {
+        if (owner != null) {
+            if (BOUND_CONTEXT.get() != owner) {
+                return false;
+            }
+            owner.add(pass, summary != null ? summary : (pass ? "通过" : "未通过"), detail);
+        } else {
+            current().add(pass, summary != null ? summary : (pass ? "通过" : "未通过"), detail);
+        }
+        logVerdictOnly(log, marker, caseCode, caseName, pass, summary, detail);
+        return true;
+    }
+
+    /**
+     * 仅输出用例断言判定日志，不重复写入 CaseContext（适用于需同步写入多份日志文件的场景，如压测生产/消费日志）
+     */
+    public static void logVerdictOnly(Logger log, Marker marker, String caseCode, String caseName, boolean pass,
+            String summary, String detail) {
         log.info(marker, SECTION_LINE);
         if (pass) {
             log.info(marker, "[用例判定] 【通过 PASS】");
@@ -264,12 +290,40 @@ public class TestLogHelper {
     }
 
     /**
+     * 仅当 owner 仍为当前绑定上下文（或 owner==null）才记录跳过结论
+     */
+    public static boolean logSkippedIfOwner(CaseContext owner, Logger log, Marker marker, String caseCode,
+            String caseName, String reason) {
+        if (owner != null) {
+            if (BOUND_CONTEXT.get() != owner) {
+                return false;
+            }
+            owner.markSkipped(reason);
+        } else {
+            recordSkipped(reason);
+        }
+        log.warn(marker, SECTION_LINE);
+        log.warn(marker, "[用例判定] 【跳过 SKIPPED】 [{}] {}", caseCode, caseName);
+        log.warn(marker, "  -> 跳过原因: {}", reason);
+        return true;
+    }
+
+    /**
      * 输出用例结束横幅
      */
     public static void logCaseEnd(Logger log, Marker marker, String caseCode, String caseName, boolean pass,
             long durationMs) {
         log.info(marker, "【用例结束】[{}] {} | 状态: {} | 耗时: {}ms",
                 caseCode, caseName, pass ? "通过 (PASS)" : "失败 (FAIL)", durationMs);
+        log.info(marker, BANNER_LINE);
+    }
+
+    /**
+     * 输出跳过用例的结束横幅
+     */
+    public static void logCaseEndSkipped(Logger log, Marker marker, String caseCode, String caseName, long durationMs) {
+        log.info(marker, "【用例结束】[{}] {} | 状态: 跳过 (SKIPPED) | 耗时: {}ms",
+                caseCode, caseName, durationMs);
         log.info(marker, BANNER_LINE);
     }
 

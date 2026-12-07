@@ -75,6 +75,7 @@ public class RetryAckCases extends FunctionTestSupport {
             Consumer<String> dlqConsumer = null;
             Producer<String> producer = null;
             AtomicInteger dlqReceivedCount = new AtomicInteger(0);
+            Set<String> dlqDistinctPayloads = ConcurrentHashMap.newKeySet();
 
             try {
                 scope.step(1, 3, "创建业务消费者 (重试上限" + maxRedeliverCount + "次) 和死信队列专属消费者...");
@@ -83,6 +84,7 @@ public class RetryAckCases extends FunctionTestSupport {
                         .consumerName("normal_consumer")
                         .subscriptionName("normal_sub")
                         .subscriptionType(SubscriptionType.Shared)
+                        .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                         .negativeAckRedeliveryDelay(1, TimeUnit.SECONDS)
                         .deadLetterPolicy(DeadLetterPolicy.builder()
                                 .maxRedeliverCount(maxRedeliverCount)
@@ -103,6 +105,9 @@ public class RetryAckCases extends FunctionTestSupport {
                         .subscriptionType(SubscriptionType.Shared)
                         .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                         .messageListener((c, msg) -> {
+                            if (msg.getValue() != null) {
+                                dlqDistinctPayloads.add(msg.getValue());
+                            }
                             int curr = dlqReceivedCount.incrementAndGet();
                             scope.receive(curr, sendCount, "dlq_consumer",
                                     msg.getMessageId(), msg.getValue(), "死信拦截成功");
@@ -122,15 +127,16 @@ public class RetryAckCases extends FunctionTestSupport {
                 }
 
                 scope.step(3, 3, "等待死信队列沉降并校验条数...");
-                long deadline = System.currentTimeMillis() + 15_000;
-                while (dlqReceivedCount.get() < sendCount && System.currentTimeMillis() < deadline) {
+                long waitMs = Math.max(15_000L, (maxRedeliverCount + 2L) * 3_000L + sendCount * 500L);
+                long deadline = System.currentTimeMillis() + waitMs;
+                while (dlqDistinctPayloads.size() < sendCount && System.currentTimeMillis() < deadline) {
                     Thread.sleep(500);
                 }
 
                 long duration = scope.elapsedMs();
-                boolean pass = dlqReceivedCount.get() == sendCount;
-                String summary = String.format("死信队列验证%s: 发送=%d, 最终转入DLQ=%d/%d",
-                        pass ? "通过" : "未达预期", sendCount, dlqReceivedCount.get(), sendCount);
+                boolean pass = sendCount > 0 && dlqDistinctPayloads.size() == sendCount;
+                String summary = String.format("死信队列验证%s: 发送=%d, 最终转入DLQ(去重)=%d/%d (总计=%d)",
+                        pass ? "通过" : "未达预期", sendCount, dlqDistinctPayloads.size(), sendCount, dlqReceivedCount.get());
 
                 return scope.verdict(pass, summary, "耗时: " + duration + "ms");
             } finally {
@@ -208,7 +214,8 @@ public class RetryAckCases extends FunctionTestSupport {
                 }
 
                 scope.step(3, 3, "确认消费成功后，验证不再收到重试消息...");
-                Message<String> shouldBeNull = consumer.receive(3, TimeUnit.SECONDS);
+                int silenceWaitSec = (int) Math.max(3L, nackDelaySec + 2L);
+                Message<String> shouldBeNull = consumer.receive(silenceWaitSec, TimeUnit.SECONDS);
                 boolean retryStopped = (shouldBeNull == null);
 
                 long duration = scope.elapsedMs();
@@ -271,9 +278,20 @@ public class RetryAckCases extends FunctionTestSupport {
                     scope.receive(1, 2, "manual_ack_consumer",
                             ackMsg.getMessageId(), ackMsg.getValue(), "阶段1-收到待ACK消息");
                     consumer.acknowledge(ackMsg);
-                    log.info(FUNCTION_TEST, "   已手动执行 ACK 确认，等待验证无重复投递...");
-                    Thread.sleep((nackRedeliveryDelaySec + 2) * 1000L);
-                    Message<String> afterAck = consumer.receive(2, TimeUnit.SECONDS);
+                    // 等待分组 ACK 刷送至 Broker 后关闭并重建同一订阅消费者，真正验证服务端已删除该消息（避免被 30s ackTimeout 掩盖）
+                    Thread.sleep(500L);
+                    TestLogHelper.safeClose(consumer, "ManualConsumer(ReconnectCheck)", log, FUNCTION_TEST);
+                    consumer = tlqcnClient.newConsumer(Schema.STRING)
+                            .topic(manualTopic)
+                            .consumerName("manual_ack_consumer")
+                            .subscriptionName("manual_ack_sub")
+                            .subscriptionType(SubscriptionType.Exclusive)
+                            .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                            .ackTimeout(30, TimeUnit.SECONDS)
+                            .negativeAckRedeliveryDelay(nackRedeliveryDelaySec, TimeUnit.SECONDS)
+                            .subscribe();
+                    log.info(FUNCTION_TEST, "   已手动执行 ACK 并重建消费者连接，验证 Broker 不再二次投递...");
+                    Message<String> afterAck = consumer.receive(3, TimeUnit.SECONDS);
                     phase1Pass = (afterAck == null);
                 }
 

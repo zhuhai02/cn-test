@@ -34,8 +34,43 @@ public class ConsoleAuthFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        String path = request.getRequestURI();
-        return path == null || !path.startsWith("/api/") || PING_PATH.equals(path);
+        String path = normalizePath(request);
+        if (PING_PATH.equals(path)) {
+            return true;
+        }
+        boolean isApi = path.startsWith("/api/");
+        boolean isOpenApi = path.equals("/v3/api-docs") || path.startsWith("/v3/api-docs/")
+                || path.equals("/swagger-ui.html") || path.equals("/swagger-ui") || path.startsWith("/swagger-ui/");
+        return !(isApi || isOpenApi);
+    }
+
+    /** 剥离 contextPath 与 RFC 3986 矩阵参数（如 /api;x=1/config -> /api/config），防止鉴权绕过 */
+    static String normalizePath(HttpServletRequest request) {
+        if (request == null) {
+            return "";
+        }
+        String uri = request.getRequestURI();
+        if (uri == null) {
+            return "";
+        }
+        String ctx = request.getContextPath();
+        if (ctx != null && !ctx.isEmpty() && uri.startsWith(ctx)) {
+            uri = uri.substring(ctx.length());
+        }
+        StringBuilder sb = new StringBuilder(uri.length());
+        boolean inParam = false;
+        for (int i = 0; i < uri.length(); i++) {
+            char c = uri.charAt(i);
+            if (c == ';') {
+                inParam = true;
+            } else if (c == '/') {
+                inParam = false;
+                sb.append(c);
+            } else if (!inParam) {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 
     @Override

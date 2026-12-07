@@ -62,4 +62,24 @@ public class ConnectivityServiceTest {
         assertFalse(itemClosed.isReachable());
         assertNotNull(itemClosed.getError());
     }
+
+    @Test
+    public void testSchemePortInferenceUserInfoAndPortRange() {
+        ConnectivityService.HostPort httpsHp = ConnectivityService.parseHostPort("https://broker.example.com/admin", 8080);
+        assertNotNull(httpsHp);
+        assertEquals("broker.example.com", httpsHp.host);
+        assertEquals(443, httpsHp.port);
+
+        ConnectivityService.HostPort tlqHp = ConnectivityService.parseHostPort("tlqcn://10.0.0.1", 0);
+        assertNotNull(tlqHp);
+        assertEquals(27294, tlqHp.port);
+
+        ConnectivityService.HostPort userInfoHp = ConnectivityService.parseHostPort("amqp://user:pass@10.0.0.2:5672/vhost1", 0);
+        assertNotNull(userInfoHp);
+        assertEquals("10.0.0.2", userInfoHp.host);
+        assertEquals(5672, userInfoHp.port);
+
+        // 非法端口 (>65535) 不得返回越界端口
+        assertNull(ConnectivityService.parseHostPort("10.0.0.3:99999", 0));
+    }
 }

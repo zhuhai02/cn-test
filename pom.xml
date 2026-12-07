@@ -102,11 +102,6 @@
       <version>4.1.82.Final</version>
     </dependency>
     <dependency>
-      <groupId>org.apache.rocketmq</groupId>
-      <artifactId>rocketmq-client-java</artifactId>
-      <version>5.0.7</version>
-    </dependency>
-    <dependency>
       <groupId>org.apache.kafka</groupId>
       <artifactId>kafka-clients</artifactId>
       <version>3.2.0</version>
@@ -159,8 +154,9 @@
             </goals>
             <configuration>
               <outputDirectory>${project.build.directory}/lib</outputDirectory>
-              <!-- 交付包只需要编译期+运行期依赖，排除 junit/mockito/spring-boot-test 等测试 jar -->
+              <!-- 交付包只需要运行期依赖，排除测试 jar 以及仅编译期使用的 lombok/processor/awaitility/hamcrest -->
               <includeScope>runtime</includeScope>
+              <excludeArtifactIds>lombok,spring-boot-configuration-processor,awaitility,hamcrest</excludeArtifactIds>
               <overWriteReleases>false</overWriteReleases>
               <overWriteSnapshots>false</overWriteSnapshots>
               <overWriteIfNewer>true</overWriteIfNewer>
@@ -196,9 +192,9 @@
         <version>3.3.0</version>
         <configuration>
           <archive>
-            <!-- 指定资源文件目录，与打包的jar文件同级目录 -->
+            <!-- 优先从当前目录(.)与 resources-application/ 加载外置配置文件（logback-spring.xml / application.yml） -->
             <manifestEntries>
-              <Class-Path>resources-application/</Class-Path>
+              <Class-Path>. resources-application/</Class-Path>
             </manifestEntries>
             <manifest>
               <addClasspath>true</addClasspath>
@@ -216,7 +212,7 @@
           </excludes>
         </configuration>
       </plugin>
-      <!-- spring boot repackage -->
+      <!-- spring boot repackage（沿用 parent 的 repackage 执行，移除重复配置与无效 include） -->
       <plugin>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-maven-plugin</artifactId>
@@ -229,22 +225,6 @@
             </exclude>
           </excludes>
         </configuration>
-        <executions>
-          <execution>
-            <goals>
-              <goal>repackage</goal>
-            </goals>
-            <configuration>
-              <layout>ZIP</layout>
-              <includes>
-                <include>
-                  <groupId>com.tech</groupId>
-                  <artifactId>application</artifactId>
-                </include>
-              </includes>
-            </configuration>
-          </execution>
-        </executions>
       </plugin>
 
     </plugins>

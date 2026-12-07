@@ -56,8 +56,7 @@ public class GmCases extends FunctionTestSupport {
                 Consumer<String> consumer = null;
                 try {
                     scope.step(1, 3, "校验国密公私钥文件并初始化加解密驱动...");
-                    boolean keysExist = pubKey != null && priKey != null
-                            && new File(pubKey).exists() && new File(priKey).exists();
+                    boolean keysExist = RawFileKeyReader.isReadable(pubKey) && RawFileKeyReader.isReadable(priKey);
                     if (!keysExist) {
                         log.warn(FUNCTION_TEST, "未检测到指定的国密密钥文件: public={}, private={}", pubKey, priKey);
                         log.warn(FUNCTION_TEST, "请配置 application.yml -> public-key-path / private-key-path 后运行完整SM4加解密验证");
@@ -111,13 +110,14 @@ public class GmCases extends FunctionTestSupport {
         @Param(key = "serviceUrl", cfg = "tlqcn.client.service-url") })
     public void gmTlsTest(CaseParams p) {
         prepare(p);
+        String effectiveUrl = getParamString("serviceUrl", serviceUrl);
         Map<String, Object> params = new LinkedHashMap<>();
-        params.put("serviceUrl", serviceUrl);
+        params.put("serviceUrl", effectiveUrl);
 
         CaseTemplate.run(log, FUNCTION_TEST, "POC-6.3", "国密通信-TLCP/TLS传输加密", "gmTlsTest", params, scope -> {
                 scope.step(1, 2, "检查服务端国密双证书通道 TLCP/TLS 服务端口...");
-                boolean isGmSsl = serviceUrl != null && serviceUrl.startsWith("tlqcn+ssl://");
-                log.info(FUNCTION_TEST, "当前通信协议地址: {}, 是否开启国密SSL通道: {}", serviceUrl, isGmSsl);
+                boolean isGmSsl = effectiveUrl != null && effectiveUrl.startsWith("tlqcn+ssl://");
+                log.info(FUNCTION_TEST, "当前通信协议地址: {}, 是否开启国密SSL通道: {}", effectiveUrl, isGmSsl);
 
                 scope.step(2, 2, "国密链路握手与证书就绪性评估...");
                 // 当前为桩逻辑：未真正建立 TLCP 通道收发，不得记为通过

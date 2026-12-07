@@ -4,6 +4,7 @@ import com.tongtech.cntest.config.TlqcnProperties;
 import com.tongtech.cntest.model.TestResult;
 import com.tongtech.cntest.model.TestRun;
 import jakarta.annotation.PostConstruct;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -21,6 +22,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 任一状态变化都会触发 {@link ResultPersistence}（若存在）落盘，重启后可恢复。
  * </p>
  */
+@Slf4j
 @Component
 public class TestResultRegistry {
 
@@ -133,7 +135,7 @@ public class TestResultRegistry {
     /**
      * 标记用例开始运行
      */
-    public void startRunning(String caseKey, Map<String, Object> params) {
+    public synchronized void startRunning(String caseKey, Map<String, Object> params) {
         TestResult result = TestResult.builder()
                 .runId(currentRun != null ? currentRun.getRunId() : null)
                 .caseKey(caseKey)
@@ -149,7 +151,7 @@ public class TestResultRegistry {
     /**
      * 记录用例执行成功
      */
-    public void recordSuccess(String caseKey, long durationMs, String summary, Map<String, Object> params) {
+    public synchronized void recordSuccess(String caseKey, long durationMs, String summary, Map<String, Object> params) {
         TestResult result = buildFinished(caseKey, STATUS_SUCCESS, durationMs, summary, null, params);
         latestResults.put(caseKey, result);
         addToHistory(result);
@@ -159,7 +161,7 @@ public class TestResultRegistry {
     /**
      * 记录用例执行失败
      */
-    public void recordFailure(String caseKey, long durationMs, String errorMessage, Map<String, Object> params) {
+    public synchronized void recordFailure(String caseKey, long durationMs, String errorMessage, Map<String, Object> params) {
         String summary = (errorMessage != null && !errorMessage.isBlank()) ? errorMessage : "执行异常失败";
         TestResult result = buildFinished(caseKey, STATUS_FAILED, durationMs, summary, errorMessage, params);
         latestResults.put(caseKey, result);
@@ -170,7 +172,7 @@ public class TestResultRegistry {
     /**
      * 记录用例被跳过（桩用例、环境不满足等），不计入通过也不计入失败
      */
-    public void recordSkipped(String caseKey, long durationMs, String reason, Map<String, Object> params) {
+    public synchronized void recordSkipped(String caseKey, long durationMs, String reason, Map<String, Object> params) {
         String summary = reason != null && !reason.isBlank() ? reason : "用例已跳过";
         TestResult result = buildFinished(caseKey, STATUS_SKIPPED, durationMs, summary, null, params);
         latestResults.put(caseKey, result);
@@ -181,17 +183,19 @@ public class TestResultRegistry {
     private TestResult buildFinished(String caseKey, String status, long durationMs, String summary,
             String errorMessage, Map<String, Object> params) {
         TestResult prev = latestResults.get(caseKey);
-        String startTime = (prev != null && prev.getStartTime() != null) ? prev.getStartTime()
-                : LocalDateTime.now().format(FORMATTER);
+        boolean prevRunning = prev != null && STATUS_RUNNING.equals(prev.getStatus());
+        String now = LocalDateTime.now().format(FORMATTER);
+        String startTime = (prevRunning && prev.getStartTime() != null) ? prev.getStartTime() : now;
+        String runId = prevRunning ? prev.getRunId() : (currentRun != null ? currentRun.getRunId() : null);
         return TestResult.builder()
-                .runId(prev != null ? prev.getRunId() : (currentRun != null ? currentRun.getRunId() : null))
+                .runId(runId)
                 .caseKey(caseKey)
                 .status(status)
                 .startTime(startTime)
-                .endTime(LocalDateTime.now().format(FORMATTER))
+                .endTime(now)
                 .durationMs(durationMs)
                 .executedParams(params != null ? new HashMap<>(params)
-                        : (prev != null ? prev.getExecutedParams() : Collections.emptyMap()))
+                        : (prevRunning && prev.getExecutedParams() != null ? prev.getExecutedParams() : Collections.emptyMap()))
                 .summary(summary)
                 .errorMessage(errorMessage)
                 .build();
@@ -221,7 +225,7 @@ public class TestResultRegistry {
     /**
      * 清空所有结果记录
      */
-    public void clearResults() {
+    public synchronized void clearResults() {
         latestResults.clear();
         history.clear();
         runs.clear();
@@ -233,9 +237,18 @@ public class TestResultRegistry {
     // ------------------------------------------------------------------ 恢复与落盘
 
     /**
-     * 从持久化快照恢复（应用启动时调用）
+     * 从持久化快照恢复（兼容双参调用）
      */
     public synchronized void restore(List<TestRun> savedRuns, List<TestResult> savedHistory) {
+        restore(savedRuns, savedHistory, null);
+    }
+
+    /**
+     * 从持久化快照恢复（应用启动时调用，含重启中断的 RUNNING 记录恢复）
+     */
+    public synchronized void restore(List<TestRun> savedRuns, List<TestResult> savedHistory,
+            Map<String, TestResult> savedLatestResults) {
+        boolean mutated = false;
         if (savedRuns != null) {
             for (TestRun r : savedRuns) {
                 runs.add(r);
@@ -248,24 +261,39 @@ public class TestResultRegistry {
             }
             for (int i = history.size() - 1; i >= 0; i--) { // 旧到新，后者覆盖
                 TestResult r = history.get(i);
-                if (!STATUS_RUNNING.equals(r.getStatus())) {
-                    latestResults.put(r.getCaseKey(), r);
+                latestResults.put(r.getCaseKey(), r);
+            }
+        }
+        if (savedLatestResults != null) {
+            for (Map.Entry<String, TestResult> e : savedLatestResults.entrySet()) {
+                TestResult r = e.getValue();
+                if (r != null && STATUS_RUNNING.equals(r.getStatus())) {
+                    latestResults.put(e.getKey(), r);
                 }
             }
         }
-        // 重启时仍在 RUNNING 的记录视为中断
+        // 重启时仍在 RUNNING 的记录视为中断，落账为 FAILED 并补入历史
+        String now = LocalDateTime.now().format(FORMATTER);
         for (TestResult r : latestResults.values()) {
             if (STATUS_RUNNING.equals(r.getStatus())) {
                 r.setStatus(STATUS_FAILED);
+                r.setEndTime(now);
                 r.setSummary("应用重启，用例执行被中断");
                 r.setErrorMessage("应用重启，用例执行被中断");
+                addToHistory(r);
+                mutated = true;
             }
         }
         for (TestRun run : runs) {
             if (TestRun.STATUS_RUNNING.equals(run.getStatus())) {
                 run.setStatus(TestRun.STATUS_STOPPED);
-                run.setEndTime(LocalDateTime.now().format(FORMATTER));
+                run.setEndTime(now);
+                run.recount(latestResultsOfRun(run.getRunId()));
+                mutated = true;
             }
+        }
+        if (mutated) {
+            persist();
         }
     }
 
@@ -273,14 +301,14 @@ public class TestResultRegistry {
         return LocalDateTime.now().format(RUN_ID_FORMAT) + "-" + String.format("%03d", runSequence.incrementAndGet() % 1000);
     }
 
-    private void addToHistory(TestResult result) {
+    private synchronized void addToHistory(TestResult result) {
         history.add(0, result);
         while (history.size() > maxHistorySize) {
             history.remove(history.size() - 1);
         }
     }
 
-    private void persist() {
+    private synchronized void persist() {
         if (persistence != null) {
             try {
                 ResultPersistence.Snapshot snapshot = new ResultPersistence.Snapshot();
@@ -289,8 +317,8 @@ public class TestResultRegistry {
                 snapshot.latestResults = new LinkedHashMap<>(latestResults);
                 snapshot.history = new ArrayList<>(history);
                 persistence.save(snapshot);
-            } catch (Exception ignored) {
-                // 落盘失败不影响内存结果
+            } catch (Exception e) {
+                log.warn("[结果落盘] 持久化失败（不影响内存结果）: {}", e.getMessage());
             }
         }
     }
@@ -304,9 +332,10 @@ public class TestResultRegistry {
             try {
                 ResultPersistence.Snapshot snapshot = persistence.load();
                 if (snapshot != null) {
-                    restore(snapshot.runs, snapshot.history);
+                    restore(snapshot.runs, snapshot.history, snapshot.latestResults);
                 }
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                log.warn("[结果落盘] 启动恢复失败: {}", e.getMessage());
             }
         }
     }

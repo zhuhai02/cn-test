@@ -68,6 +68,10 @@ public final class WaitHelper {
             }
             Thread.sleep(SUBSCRIPTION_GRACE_MS);
             return connected;
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            log.warn(marker, "等待消费者就绪被中断，提前返回");
+            return false;
         } catch (Exception e) {
             log.warn(marker, "等待消费者就绪时出现异常，继续执行: {}", e.toString());
             return false;

@@ -150,11 +150,12 @@ private boolean subscribeTest(String topicName, String subName, SubscriptionType
             for (long i = 0; i < count; i++) {
                 if (subscriptionType == SubscriptionType.Failover && i == count / 2 && consumers.size() > 1) {
                     // Failover 的活跃消费者由 broker 决定（通常是先完成订阅的那个），不能假定是 consumer_0；
-                    // 先等前半段消息送达，再按"实际有消费计数"的节点识别活跃消费者并下线它。
+                    // 先等前半段消息送达并留出分组 ACK 刷出窗口，再按"实际有消费计数"的节点识别活跃消费者并下线它。
                     long waitDeadline = System.currentTimeMillis() + 5000;
-                    while (totalReceived.get() < i && System.currentTimeMillis() < waitDeadline) {
+                    while (distinctMessageIds.size() < i && System.currentTimeMillis() < waitDeadline) {
                         Thread.sleep(100);
                     }
+                    Thread.sleep(300);
                     Consumer<Long> primary = consumers.get(0);
                     for (Consumer<Long> c : consumers) {
                         if (countPerConsumer.get(c.getConsumerName()).get() > 0) {
@@ -184,25 +185,26 @@ private boolean subscribeTest(String topicName, String subName, SubscriptionType
                 }
             }
 
-            // 轮询等待全量消费（替代手写 deadline 循环）
-            WaitHelper.await(() -> totalReceived.get() >= count, 8000);
+            // 轮询等待全量消费（按 MessageId 去重判断，避免重投冲抵丢失）
+            WaitHelper.await(() -> distinctMessageIds.size() >= count, 8000);
 
             log.info(FUNCTION_TEST, "   [{}] 消费分布统计: {}", subscriptionType, countPerConsumer);
 
             boolean pass = false;
+            int distinctCount = distinctMessageIds.size();
             switch (subscriptionType) {
                 case Exclusive: {
                     long activeConsumers = countPerConsumer.values().stream().filter(c -> c.get() > 0).count();
-                    pass = (activeConsumers == 1) && (totalReceived.get() >= count);
-                    log.info(FUNCTION_TEST, "   [Exclusive 独占性判定] 活跃消费节点数: {} (期望=1), 消息总量: {}/{}, 独占性断言: {}",
-                            activeConsumers, totalReceived.get(), count, pass);
+                    boolean secondRejected = (consumerNum <= 1) || (consumers.size() == 1);
+                    pass = secondRejected && (activeConsumers == 1) && (distinctCount == count);
+                    log.info(FUNCTION_TEST, "   [Exclusive 独占性判定] 成功订阅数: {} (期望=1), 活跃消费节点数: {} (期望=1), 去重消息量: {}/{}, 独占性断言: {}",
+                            consumers.size(), activeConsumers, distinctCount, count, pass);
                     break;
                 }
                 case Shared: {
                     long activeConsumers = countPerConsumer.values().stream().filter(c -> c.get() > 0).count();
                     // 集群消费语义：同一条消息只被其中一个消费者消费。
                     // 按 MessageId 去重后的条数必须等于发送数（无丢失），且等于投递总数（无重复投递）。
-                    int distinctCount = distinctMessageIds.size();
                     boolean noDuplicate = (totalReceived.get() == distinctCount);
                     boolean noLoss = (distinctCount == count);
                     pass = (activeConsumers > 1 || consumerNum <= 1) && noDuplicate && noLoss;
@@ -221,9 +223,9 @@ private boolean subscribeTest(String topicName, String subName, SubscriptionType
                             ? countPerConsumer.getOrDefault(closedName, new AtomicInteger(0)).get()
                             : 0;
                     int standbyCount = totalReceived.get() - primaryCount;
-                    pass = (primaryCount > 0) && (standbyCount > 0) && (totalReceived.get() >= count);
-                    log.info(FUNCTION_TEST, "   [Failover 主备切换判定] 已下线活跃节点<{}>消费: {}, 其余节点接管消费: {}, 总计: {}/{}, 故障接管断言: {}",
-                            closedName, primaryCount, standbyCount, totalReceived.get(), count, pass);
+                    pass = (primaryCount > 0) && (standbyCount > 0) && (distinctCount == count);
+                    log.info(FUNCTION_TEST, "   [Failover 主备切换判定] 已下线活跃节点<{}>消费: {}, 其余节点接管消费: {}, 去重总计: {}/{}, 故障接管断言: {}",
+                            closedName, primaryCount, standbyCount, distinctCount, count, pass);
                     break;
                 }
                 case Key_Shared: {
@@ -235,17 +237,21 @@ private boolean subscribeTest(String topicName, String subName, SubscriptionType
                                     entry.getValue());
                         }
                     }
-                    pass = ksKeySticky && (totalReceived.get() >= count);
-                    log.info(FUNCTION_TEST, "   [Key_Shared 分区粘性判定] Key-消费者映射: {}, 路由粘性保序断言: {}, 消息总量: {}/{}",
-                            keyToConsumersMap, ksKeySticky, totalReceived.get(), count);
+                    pass = ksKeySticky && (distinctCount == count);
+                    log.info(FUNCTION_TEST, "   [Key_Shared 分区粘性判定] Key-消费者映射: {}, 路由粘性保序断言: {}, 去重消息量: {}/{}",
+                            keyToConsumersMap, ksKeySticky, distinctCount, count);
                     break;
                 }
                 default: {
-                    pass = totalReceived.get() >= count;
+                    pass = distinctCount == count;
                     break;
                 }
             }
             return pass;
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            log.warn(FUNCTION_TEST, "   [{}] 订阅测试被中断", subscriptionType);
+            return false;
         } catch (Exception e) {
             log.error(FUNCTION_TEST, "   [{}] 订阅测试异常: {}", subscriptionType, e.getMessage());
             return false;
@@ -337,15 +343,16 @@ private boolean subscribeTest(String topicName, String subName, SubscriptionType
             }
 
             scope.step(3, 3, "验证过滤规则匹配精确度...");
-            // 等到两类过滤命中数都达到预期或超时（替代固定 3s 等待；若服务端过滤失效，计数不会增长，等待满 8s 后按实际值判定）
+            // 先等到命中数达到预期，再额外观察静默窗口确认没有非匹配消息滞后误投递（避免竞态假阳性）
             final int wantTag = expectedTagMatches;
             final int wantSql = expectedSqlMatches;
             WaitHelper.await(() -> tagMatchCount.get() >= wantTag && sql92MatchCount.get() >= wantSql, 8000);
+            WaitHelper.awaitQuiet(() -> (long) tagMatchCount.get() + sql92MatchCount.get(), 800, 3000);
 
             long duration = scope.elapsedMs();
             boolean tagPass = tagMatchCount.get() == expectedTagMatches;
             boolean sqlPass = sql92MatchCount.get() == expectedSqlMatches;
-            boolean pass = tagPass && sqlPass;
+            boolean pass = filterCount > 0 && tagPass && sqlPass;
 
             String summary = String.format("过滤消费验证%s: Tag命中=%d/%d, SQL92命中=%d/%d",
                     pass ? "通过" : "未达预期", tagMatchCount.get(), expectedTagMatches,
@@ -405,7 +412,9 @@ private boolean subscribeTest(String topicName, String subName, SubscriptionType
         params.put("readerCount", readerCount);
         params.put("msgNum", totalMsgs);
         CaseTemplate.run(log, FUNCTION_TEST, "POC-5.2", "广播消费-全量独立消费", "broadcastConsumeTest", params, scope -> {
-
+            if (readerCount <= 0 || totalMsgs <= 0) {
+                return scope.fail("参数非法: readerCount=" + readerCount + ", msgNum=" + totalMsgs + " 均必须大于 0", null);
+            }
             clearAndCreateTopic(broadcastTopic);
             List<Reader<Long>> readers = new ArrayList<>();
             Producer<Long> producer = null;
@@ -498,13 +507,23 @@ private boolean subscribeTest(String topicName, String subName, SubscriptionType
                         .subscribe();
 
                 WaitHelper.awaitSubscriptionReady(log, FUNCTION_TEST, ndConsumer, 5000);
+                // 先确认 NonDurable 订阅已建立并可见，避免 Admin 返回 null 时假阳性
+                boolean ndExistedBeforeClose = WaitHelper.await(() -> {
+                    try {
+                        List<String> subs = tlqcnAdmin.topics().getSubscriptions(autoDeleteTopic);
+                        return subs != null && subs.contains(nonDurableSub);
+                    } catch (Exception e) {
+                        return false;
+                    }
+                }, 3000);
                 ndConsumer.close();
                 ndConsumer = null;
-                log.info(FUNCTION_TEST, "已关闭 NonDurable 消费者，等待订阅自动清除...");
+                log.info(FUNCTION_TEST, "已关闭 NonDurable 消费者 (关闭前存在={})，等待订阅自动清除...", ndExistedBeforeClose);
                 WaitHelper.awaitSubscriptionGone(tlqcnAdmin, autoDeleteTopic, nonDurableSub, 5000);
 
                 List<String> subsAfterNdClose = tlqcnAdmin.topics().getSubscriptions(autoDeleteTopic);
-                boolean phase1Pass = (subsAfterNdClose == null || !subsAfterNdClose.contains(nonDurableSub));
+                boolean phase1Pass = ndExistedBeforeClose
+                        && (subsAfterNdClose != null && !subsAfterNdClose.contains(nonDurableSub));
                 log.info(FUNCTION_TEST, "NonDurable 消费者关闭后订阅列表: {}, 自动删除判定: {}", subsAfterNdClose, phase1Pass);
 
                 scope.step(2, 2, "阶段2: Durable 订阅对照组，消费者断开后仍然持久保留...");

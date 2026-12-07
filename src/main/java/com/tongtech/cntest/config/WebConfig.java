@@ -13,8 +13,9 @@ public class WebConfig implements WebMvcConfigurer {
 
     @Override
     public void addResourceHandlers(ResourceHandlerRegistry registry) {
+        // 优先加载外置 ./static/（便于交付包直接热替换 index.html），未命中时回落 JAR 内 classpath 静态资源
         registry.addResourceHandler("/**")
-                .addResourceLocations("classpath:/static/", "classpath:/public/", "classpath:/resources/");
+                .addResourceLocations("file:./static/", "classpath:/static/", "classpath:/public/", "classpath:/resources/");
     }
 
     @Override

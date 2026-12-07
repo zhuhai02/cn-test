@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     一键分离式打包：编译 → 同步到 package\ → 生成 target\cn-test-pkg.tar
 
@@ -28,6 +28,7 @@
 param(
     [switch]$SkipBuild,
     [switch]$NoTar,
+    [switch]$RunTests,
     [bool]$Offline = $true
 )
 
@@ -38,7 +39,10 @@ $root    = $PSScriptRoot
 $target  = Join-Path $root 'target'
 $pkg     = Join-Path $root 'package'
 $res     = Join-Path $root 'src\main\resources'
-$jarName = 'cn-test-0.0.1.jar'
+[xml]$pomXml = Get-Content (Join-Path $root 'pom.xml') -Encoding UTF8
+$artifactId  = $pomXml.project.artifactId
+$version     = $pomXml.project.version
+$jarName = "$artifactId-$version.jar"
 $thinJar = Join-Path $target "$jarName.original"
 
 function Step($msg) { Write-Host "==> $msg" -ForegroundColor Cyan }
@@ -50,7 +54,8 @@ try {
         Step 'mvn package'
         # 先清掉旧的 lib，避免 copy-dependencies 不删除已不存在的依赖（如改了 excludeScope）
         if (Test-Path (Join-Path $target 'lib')) { Remove-Item (Join-Path $target 'lib') -Recurse -Force }
-        $mvnArgs = @('-q', 'package', '-DskipTests', '-Dmaven.jar.forceCreation=true')
+        $mvnArgs = @('-q', 'package', '-Dmaven.jar.forceCreation=true')
+        if (-not $RunTests) { $mvnArgs += '-DskipTests' }
         if ($Offline) { $mvnArgs = @('-o') + $mvnArgs }
         & mvn @mvnArgs
         if ($LASTEXITCODE -ne 0) { throw "mvn package 失败（exit=$LASTEXITCODE）" }

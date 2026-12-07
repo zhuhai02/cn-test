@@ -32,6 +32,7 @@
       <fileNamePattern>logs/function_test.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
       <maxFileSize>10MB</maxFileSize>
       <maxHistory>7</maxHistory>
+      <totalSizeCap>500MB</totalSizeCap>
     </rollingPolicy>
     <encoder>
       <pattern>${LOG_PATTERN}</pattern>
@@ -43,7 +44,7 @@
         <marker>FUNCTION_TEST</marker>
       </evaluator>
       <onMatch>ACCEPT</onMatch>
-      <onMismatch>NEUTRAL</onMismatch>
+      <onMismatch>DENY</onMismatch>
     </filter>
   </appender>
 
@@ -54,6 +55,7 @@
       <fileNamePattern>logs/perf_producer_test.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
       <maxFileSize>10MB</maxFileSize>
       <maxHistory>7</maxHistory>
+      <totalSizeCap>500MB</totalSizeCap>
     </rollingPolicy>
     <encoder>
       <pattern>${LOG_PATTERN}</pattern>
@@ -65,7 +67,7 @@
         <marker>PERF_PRODUCER_TEST</marker>
       </evaluator>
       <onMatch>ACCEPT</onMatch>
-      <onMismatch>NEUTRAL</onMismatch>
+      <onMismatch>DENY</onMismatch>
     </filter>
   </appender>
 
@@ -76,6 +78,7 @@
       <fileNamePattern>logs/perf_consumer_test.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
       <maxFileSize>10MB</maxFileSize>
       <maxHistory>7</maxHistory>
+      <totalSizeCap>500MB</totalSizeCap>
     </rollingPolicy>
     <encoder>
       <pattern>${LOG_PATTERN}</pattern>
@@ -87,7 +90,7 @@
         <marker>PERF_CONSUMER_TEST</marker>
       </evaluator>
       <onMatch>ACCEPT</onMatch>
-      <onMismatch>NEUTRAL</onMismatch>
+      <onMismatch>DENY</onMismatch>
     </filter>
   </appender>
 
@@ -97,6 +100,7 @@
       <fileNamePattern>logs/protocol_test.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
       <maxFileSize>10MB</maxFileSize>
       <maxHistory>7</maxHistory>
+      <totalSizeCap>500MB</totalSizeCap>
     </rollingPolicy>
     <encoder>
       <pattern>${LOG_PATTERN}</pattern>
@@ -108,7 +112,7 @@
         <marker>PROTOCOL_TEST</marker>
       </evaluator>
       <onMatch>ACCEPT</onMatch>
-      <onMismatch>NEUTRAL</onMismatch>
+      <onMismatch>DENY</onMismatch>
     </filter>
   </appender>
 

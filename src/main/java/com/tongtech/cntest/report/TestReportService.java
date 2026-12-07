@@ -44,13 +44,17 @@ public class TestReportService {
     }
 
     /**
-     * 构建报告视图。runId 为空时取最近一次 Run；没有任何 Run 时用当前看板结果合成
+     * 构建报告视图。runId 为空时取最近一次 Run（无 Run 时用当前看板合成）；显式指定不存在的 runId 时返回 null。
+     * 报告渲染只读副本，绝不修改共享的 TestRun 对象（避免并发撕裂或历史明细淘汰后把老批次计数清零）。
      */
     public RunView buildView(String runId) {
         RunView view = new RunView();
         TestRun run = null;
         if (runId != null && !runId.isBlank()) {
             run = registry.getRun(runId);
+            if (run == null) {
+                return null;
+            }
         } else {
             List<TestRun> runs = registry.getRuns();
             if (!runs.isEmpty()) {
@@ -58,17 +62,33 @@ public class TestReportService {
             }
         }
         if (run != null) {
-            view.run = run;
+            TestRun snapshotRun = TestRun.builder()
+                    .runId(run.getRunId())
+                    .trigger(run.getTrigger())
+                    .startTime(run.getStartTime())
+                    .endTime(run.getEndTime())
+                    .status(run.getStatus())
+                    .caseKeys(run.getCaseKeys() != null ? new ArrayList<>(run.getCaseKeys()) : new ArrayList<>())
+                    .environment(run.getEnvironment() != null ? new LinkedHashMap<>(run.getEnvironment()) : new LinkedHashMap<>())
+                    .successCount(run.getSuccessCount())
+                    .failedCount(run.getFailedCount())
+                    .skippedCount(run.getSkippedCount())
+                    .notRunCount(run.getNotRunCount())
+                    .build();
+            view.run = snapshotRun;
             Map<String, TestResult> ofRun = registry.latestResultsOfRun(run.getRunId());
-            for (String key : run.getCaseKeys()) {
+            for (String key : snapshotRun.getCaseKeys()) {
                 TestResult r = ofRun.get(key);
                 if (r == null) {
                     r = TestResult.builder().caseKey(key).status("NOT_RUN")
-                            .summary("本次运行未执行到该用例（被终止或前置异常）").build();
+                            .summary("本次运行未执行到该用例（或明细已因历史上限淘汰）").build();
                 }
                 view.results.add(r);
             }
-            run.recount(ofRun);
+            // 仅当有明细或仍在运行时重算副本计数，避免历史明细被淘汰后把已结束批次的历史统计覆写为 0
+            if (!ofRun.isEmpty() || TestRun.STATUS_RUNNING.equals(snapshotRun.getStatus())) {
+                snapshotRun.recount(ofRun);
+            }
             return view;
         }
         view.synthetic = true;

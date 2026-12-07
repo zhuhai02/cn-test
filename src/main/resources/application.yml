@@ -82,7 +82,7 @@ tlqcn:
     enabled-subscribe-type-test: false
 
     # [POC 5.3 & 5.4] 消息过滤测试：基于 Property 属性过滤以及 SQL92 表达式过滤 (如 tag1 IS NOT NULL)
-    enabled-message-filter-test: true
+    enabled-message-filter-test: false
 
     # [POC 5.8 & 8.5] 消息回溯测试：通过 Admin API 重置游标 Cursor / 位点，回溯重新消费历史消息
     enabled-message-seek-test: false
@@ -117,17 +117,17 @@ tlqcn:
     enabled-partition-order-test: false
 
     # [POC 2.3] 顺序消息重试测试：顺序消息模拟中间单条失败 RECONSUME_LATER，重试完成后整体顺序不被破坏
-    enabled-order-message-retry-test: true
+    enabled-order-message-retry-test: false
 
     # [POC 6.4] 消息幂等能力测试：基于 MessageKey 标识，模拟重复投递，业务层基于防重表精准识别并幂等拦截
-    enabled-message-idempotent-test: true
+    enabled-message-idempotent-test: false
 
     # ------------------ 国密与传输安全 ------------------
     # 国密消息加解密测试：基于 SM2/SM4 对消息体进行端到端加密与解密
-    enabled-gm-message-test: true
+    enabled-gm-message-test: false
 
     # [POC 6.3] 国密 TLS 通道传输测试：基于 Kona SSL/TLS Provider 建立密文安全传输通道
-    enabled-gm-tls-test: true
+    enabled-gm-tls-test: false
 
     # 优先级队列测试：高优先级消息优先调度消费
     enabled-message-priority-test: true
@@ -148,13 +148,13 @@ tlqcn:
     batch-send-sizes: 500,1000
 
     # 手动 ACK/NACK 测试：验证手动 ACK 后消息删除，NACK 后重新入队并再次投递
-    enabled-manual-ack-test: true
+    enabled-manual-ack-test: false
 
     # 自动删除订阅测试：验证 NonDurable 订阅在最后消费者断开后自动删除，Durable 订阅持久保留
-    enabled-auto-delete-sub-test: true
+    enabled-auto-delete-sub-test: false
 
     # [POC 1.5] 消息超长拒绝测试：动态设定 maxMessageSize，正常包长成功，超限大包明确报错拒绝
-    enabled-max-message-size-reject-test: true
+    enabled-max-message-size-reject-test: false
 
     # [POC 5.3] 背压流控防 OOM 稳定性测试：慢消费堆积场景下生产者等待队列满时触发阻塞限流，防止堆内存溢出
     enabled-backpressure-test: false
@@ -300,7 +300,7 @@ tlqcn:
     # [POC 9.3] 端到端生产到消费时延压测开关（采集 Avg/P99 RT，若配置阈值则验证达标值）
     enable-perf-s2c-test: true
     # [POC 9.3] S2C 端到端时延达标判定阈值（毫秒；默认不配置表示仅度量Avg/P99 RT、不进行达标判定；按需配置如 15.0 启用校验）
-    # s2c-rt-threshold-ms: 15.0
+    s2c-rt-threshold-ms: 0.0
     # [POC 9.5] 事务消息性能压测开关（采集吞吐量与 Avg/P99 提交时延）
     enable-perf-tx-test: false
     # 批量发布最大延迟（毫秒）

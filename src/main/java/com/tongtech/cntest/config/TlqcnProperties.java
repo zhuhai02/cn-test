@@ -191,7 +191,12 @@ public class TlqcnProperties {
     @Data
     public static class Authentication {
         private boolean enabled;
+        @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
         private String token;
+
+        public boolean isTokenConfigured() {
+            return token != null && !token.isBlank();
+        }
     }
 
     @Data
@@ -242,7 +247,12 @@ public class TlqcnProperties {
         private String url;
         private String topic;
         private String username = "guest";
+        @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
         private String password = "guest";
+
+        public boolean isPasswordConfigured() {
+            return password != null && !password.isBlank();
+        }
         private int msgNum;
         private String virtualHost;
         private String routingKeys;
@@ -253,6 +263,7 @@ public class TlqcnProperties {
         private boolean enabledFanoutExchangeTest;
         private boolean enabledTopicExchangeTest;
 
+        @com.fasterxml.jackson.annotation.JsonIgnore
         public boolean isEnabledDefaulExchangeTest() {
             return isEnabledDefaultExchangeTest();
         }

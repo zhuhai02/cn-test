@@ -6,7 +6,6 @@ import com.tongtech.cntest.runner.CaseParams;
 import com.tongtech.cntest.runner.annotation.CaseCategory;
 import com.tongtech.cntest.runner.annotation.Param;
 import com.tongtech.cntest.runner.annotation.TestCase;
-import com.tongtech.cntest.service.api.AotTestService;
 import com.tongtech.cntest.utils.CaseTemplate;
 import com.tongtech.cntest.utils.WaitHelper;
 import org.apache.commons.lang3.StringUtils;
@@ -29,7 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * （密码除外，直接读取配置，避免出现在用例参数列表中）。
  */
 @Service
-public class AotTestServiceImpl implements AotTestService {
+public class AotTestServiceImpl {
     private static final Logger log = LoggerFactory.getLogger("PROTOCOL_TEST_LOGGER");
 
     private static final Marker PROTOCOL_TEST = MarkerFactory.getMarker("PROTOCOL_TEST");
@@ -53,27 +52,39 @@ public class AotTestServiceImpl implements AotTestService {
         }
     }
 
-    /** 支持 "host:port" 或 "amqp://host:port" / "tcp://host:port"，多节点逗号分隔 */
+    /** 支持 "host:port" 或 "amqp://host:port" / "tcp://host:port"，多节点逗号分隔（每个节点独立去前缀） */
     static Endpoint parseEndpoint(String url) {
         String cleanUrl = url == null ? "" : url.trim();
-        if (cleanUrl.startsWith("amqp://")) {
-            cleanUrl = cleanUrl.substring("amqp://".length());
-        } else if (cleanUrl.startsWith("tcp://")) {
-            cleanUrl = cleanUrl.substring("tcp://".length());
-        }
-        String[] urlList = cleanUrl.split(",");
-        if (urlList.length == 1) {
-            String[] hosts = urlList[0].trim().split(":");
-            int port = hosts.length > 1 && !hosts[1].isBlank() ? Integer.parseInt(hosts[1].trim()) : DEFAULT_PORT;
-            return new Endpoint(hosts[0].trim(), port, null);
-        }
-        Address[] addresses = Arrays.stream(urlList)
+        Address[] addresses = Arrays.stream(cleanUrl.split(","))
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
-                .map(s -> s.split(":"))
-                .map(parts -> new Address(parts[0].trim(),
-                        parts.length > 1 && !parts[1].isBlank() ? Integer.parseInt(parts[1].trim()) : DEFAULT_PORT))
+                .map(s -> {
+                    String item = s;
+                    if (item.startsWith("amqp://")) {
+                        item = item.substring("amqp://".length());
+                    } else if (item.startsWith("amqps://")) {
+                        item = item.substring("amqps://".length());
+                    } else if (item.startsWith("tcp://")) {
+                        item = item.substring("tcp://".length());
+                    }
+                    int slash = item.indexOf('/');
+                    if (slash >= 0) {
+                        item = item.substring(0, slash);
+                    }
+                    int colon = item.lastIndexOf(':');
+                    if (colon > 0 && colon + 1 < item.length()) {
+                        return new Address(item.substring(0, colon).trim(),
+                                Integer.parseInt(item.substring(colon + 1).trim()));
+                    }
+                    return new Address(item.trim(), DEFAULT_PORT);
+                })
                 .toArray(Address[]::new);
+        if (addresses.length == 0) {
+            return new Endpoint("", DEFAULT_PORT, null);
+        }
+        if (addresses.length == 1) {
+            return new Endpoint(addresses[0].getHost(), addresses[0].getPort(), null);
+        }
         return new Endpoint(null, 0, addresses);
     }
 
@@ -152,18 +163,18 @@ public class AotTestServiceImpl implements AotTestService {
         return Math.max(MIN_WAIT_MS, msgNum * PER_MSG_WAIT_MS);
     }
 
-    /** 基本消费回调：计数 + 取证日志 + 可选手动 ack */
+    /** 基本消费回调：先执行手动 ack，确认成功后再计数，防止 ack 失败仍误判通过 */
     private static DeliverCallback countingConsumer(CaseTemplate.Scope scope, String name, int expected, AtomicInteger counter,
             boolean autoAck, Channel channel) {
         return (consumerTag, delivery) -> {
             try {
                 String message = new String(delivery.getBody(), StandardCharsets.UTF_8);
-                int curr = counter.incrementAndGet();
-                scope.receive(curr, expected, name, messageIdOf(delivery), message,
-                        "routingKey=" + delivery.getEnvelope().getRoutingKey());
                 if (!autoAck) {
                     channel.basicAck(delivery.getEnvelope().getDeliveryTag(), false);
                 }
+                int curr = counter.incrementAndGet();
+                scope.receive(curr, expected, name, messageIdOf(delivery), message,
+                        "routingKey=" + delivery.getEnvelope().getRoutingKey());
             } catch (Exception e) {
                 log.error(PROTOCOL_TEST, "AMQP {} 消息确认失败", name, e);
             }
@@ -214,7 +225,6 @@ public class AotTestServiceImpl implements AotTestService {
         return keys.length > 0 ? keys[0] : "direct_routing_key";
     }
 
-    @Override
     @TestCase(key = "aotDefaultExchangeTest", name = "AMQP 默认交换机路由", category = CaseCategory.AOT, poc = "POC 4.1",
             desc = "RabbitMQ 原生 client 发送到默认交换机并路由到同名队列", switchKey = "enabled-default-exchange-test", params = {
         @Param(key = "url", cfg = "tlqcn.aot-test-config.url"),
@@ -231,23 +241,26 @@ public class AotTestServiceImpl implements AotTestService {
         params.put("queueName", defaultQueue);
         CaseTemplate.run(log, PROTOCOL_TEST, "AOT-1", "AMQP协议-默认交换机路由", "defaultExchangeTest", params, scope -> {
             Connection connection = null;
-            Channel channel = null;
+            Channel pubChannel = null;
+            Channel consChannel = null;
             try {
                 scope.step(1, 3, "建立 AMQP 连接 (vhost=" + virtualHost + ") 并声明默认队列...");
                 connection = createConnection(parseEndpoint(p.getString("url", "")), virtualHost, username);
-                channel = connection.createChannel();
-                channel.queueDeclare(defaultQueue, true, false, false, null);
-                purgeQuietly(channel, defaultQueue);
+                pubChannel = connection.createChannel();
+                consChannel = connection.createChannel();
+                pubChannel.queueDeclare(defaultQueue, true, false, false, null);
+                purgeQuietly(pubChannel, defaultQueue);
 
                 AtomicInteger receivedCount = new AtomicInteger(0);
-                channel.basicConsume(defaultQueue, true, countingConsumer(scope, "DefaultConsumer", msgNum, receivedCount, true, channel),
+                consChannel.basicConsume(defaultQueue, true,
+                        countingConsumer(scope, "DefaultConsumer", msgNum, receivedCount, true, consChannel),
                         consumerTag -> { });
 
                 scope.step(2, 3, "向默认交换机投递 " + msgNum + " 条持久化消息...");
                 for (int i = 1; i <= msgNum; i++) {
                     String msgId = "amqp-def-" + i;
                     String message = "AMQP协议默认交换机消息，num:" + i + ",time:" + System.currentTimeMillis();
-                    channel.basicPublish("", defaultQueue, persistentProps(msgId), message.getBytes(StandardCharsets.UTF_8));
+                    pubChannel.basicPublish("", defaultQueue, persistentProps(msgId), message.getBytes(StandardCharsets.UTF_8));
                     scope.send(i, msgNum, msgId, message, "defaultExchange");
                 }
 
@@ -260,13 +273,13 @@ public class AotTestServiceImpl implements AotTestService {
                 return scope.verdict(pass, summary, String.format("耗时=%dms, vhost=%s, queue=%s, 等待完成=%s",
                         scope.elapsedMs(), virtualHost, defaultQueue, completed));
             } finally {
-                closeQuietly(channel, "Channel");
+                closeQuietly(consChannel, "ConsumeChannel");
+                closeQuietly(pubChannel, "PublishChannel");
                 closeQuietly(connection, "Connection");
             }
         });
     }
 
-    @Override
     @TestCase(key = "aotDirectExchangeTest", name = "AMQP 直连交换机路由", category = CaseCategory.AOT, poc = "POC 4.2",
             desc = "Direct Exchange 精准 routingKey 绑定路由", switchKey = "enabled-direct-exchange-test", params = {
         @Param(key = "url", cfg = "tlqcn.aot-test-config.url"),
@@ -289,30 +302,32 @@ public class AotTestServiceImpl implements AotTestService {
         params.put("routingKey", directRoutingKey);
         CaseTemplate.run(log, PROTOCOL_TEST, "AOT-2", "AMQP协议-Direct交换机精准路由", "directExchangeTest", params, scope -> {
             Connection connection = null;
-            Channel channel = null;
+            Channel pubChannel = null;
+            Channel consChannel = null;
             try {
                 scope.step(1, 4, "建立 AMQP 连接并声明 Direct 交换机与队列绑定...");
                 connection = createConnection(parseEndpoint(p.getString("url", "")), virtualHost, username);
-                channel = connection.createChannel();
-                channel.basicQos(5);
-                channel.exchangeDeclare(directExchange, "direct", true);
-                channel.queueDeclare(directQueue, true, false, false, null);
-                channel.queueBind(directQueue, directExchange, directRoutingKey);
-                purgeQuietly(channel, directQueue);
-                channel.confirmSelect();
-                final Channel ch = channel;
+                pubChannel = connection.createChannel();
+                consChannel = connection.createChannel();
+                consChannel.basicQos(5);
+                pubChannel.exchangeDeclare(directExchange, "direct", true);
+                pubChannel.queueDeclare(directQueue, true, false, false, null);
+                pubChannel.queueBind(directQueue, directExchange, directRoutingKey);
+                purgeQuietly(pubChannel, directQueue);
+                pubChannel.confirmSelect();
+                final Channel cch = consChannel;
 
                 AtomicInteger receivedCount = new AtomicInteger(0);
-                channel.basicConsume(directQueue, false,
-                        countingConsumer(scope, "DirectConsumer", msgNum, receivedCount, false, ch), consumerTag -> { });
+                consChannel.basicConsume(directQueue, false,
+                        countingConsumer(scope, "DirectConsumer", msgNum, receivedCount, false, cch), consumerTag -> { });
 
                 scope.step(2, 4, "向 Direct 交换机发送 " + msgNum + " 条带 RoutingKey<" + directRoutingKey + "> 的匹配消息...");
                 for (int i = 1; i <= msgNum; i++) {
                     String msgId = "amqp-dir-" + i;
                     String message = "AMQP协议Direct消息，num:" + i + ",time:" + System.currentTimeMillis();
-                    channel.basicPublish(directExchange, directRoutingKey, persistentProps(msgId), message.getBytes(StandardCharsets.UTF_8));
+                    pubChannel.basicPublish(directExchange, directRoutingKey, persistentProps(msgId), message.getBytes(StandardCharsets.UTF_8));
                     scope.send(i, msgNum, msgId, message, "directExchange=" + directExchange);
-                    channel.waitForConfirmsOrDie(5000);
+                    pubChannel.waitForConfirmsOrDie(5000);
                 }
 
                 String unmatchedKey = directRoutingKey + "_unmatched";
@@ -320,9 +335,9 @@ public class AotTestServiceImpl implements AotTestService {
                 for (int i = 1; i <= 2; i++) {
                     String msgId = "amqp-dir-unmatched-" + i;
                     String message = "AMQP协议Direct未匹配消息-" + i;
-                    channel.basicPublish(directExchange, unmatchedKey, persistentProps(msgId), message.getBytes(StandardCharsets.UTF_8));
+                    pubChannel.basicPublish(directExchange, unmatchedKey, persistentProps(msgId), message.getBytes(StandardCharsets.UTF_8));
                     scope.send(i, 2, msgId, message, "反向否定校验(预期丢弃)");
-                    channel.waitForConfirmsOrDie(5000);
+                    pubChannel.waitForConfirmsOrDie(5000);
                 }
 
                 scope.step(4, 4, "等待消费确认与精准路由核验...");
@@ -337,13 +352,13 @@ public class AotTestServiceImpl implements AotTestService {
                 return scope.verdict(pass, summary, String.format("耗时=%dms, vhost=%s, exchange=%s, routingKey=%s, unmatchedKey=%s, 等待完成=%s",
                         scope.elapsedMs(), virtualHost, directExchange, directRoutingKey, unmatchedKey, completed));
             } finally {
-                closeQuietly(channel, "Channel");
+                closeQuietly(consChannel, "ConsumeChannel");
+                closeQuietly(pubChannel, "PublishChannel");
                 closeQuietly(connection, "Connection");
             }
         });
     }
 
-    @Override
     @TestCase(key = "aotFanoutExchangeTest", name = "AMQP 广播交换机路由", category = CaseCategory.AOT, poc = "POC 4.3",
             desc = "Fanout Exchange 忽略路由键广播到所有绑定队列", switchKey = "enabled-fanout-exchange-test", params = {
         @Param(key = "url", cfg = "tlqcn.aot-test-config.url"),
@@ -365,36 +380,42 @@ public class AotTestServiceImpl implements AotTestService {
         params.put("queueB", fanoutQueueB);
         CaseTemplate.run(log, PROTOCOL_TEST, "AOT-3", "AMQP协议-Fanout广播交换机扇出路由", "fanoutExchangeTest", params, scope -> {
             Connection connection = null;
-            Channel channel = null;
+            Channel pubChannel = null;
+            Channel consChannelA = null;
+            Channel consChannelB = null;
             try {
                 scope.step(1, 3, "建立 AMQP 连接并声明 Fanout 交换机与 2 个独立广播队列绑定...");
                 connection = createConnection(parseEndpoint(p.getString("url", "")), virtualHost, username);
-                channel = connection.createChannel();
-                channel.basicQos(5);
-                channel.exchangeDeclare(fanoutExchange, "fanout", true);
-                channel.queueDeclare(fanoutQueueA, true, false, false, null);
-                channel.queueDeclare(fanoutQueueB, true, false, false, null);
-                channel.queueBind(fanoutQueueA, fanoutExchange, "");
-                channel.queueBind(fanoutQueueB, fanoutExchange, "");
-                purgeQuietly(channel, fanoutQueueA);
-                purgeQuietly(channel, fanoutQueueB);
-                channel.confirmSelect();
-                final Channel ch = channel;
+                pubChannel = connection.createChannel();
+                consChannelA = connection.createChannel();
+                consChannelB = connection.createChannel();
+                consChannelA.basicQos(5);
+                consChannelB.basicQos(5);
+                pubChannel.exchangeDeclare(fanoutExchange, "fanout", true);
+                pubChannel.queueDeclare(fanoutQueueA, true, false, false, null);
+                pubChannel.queueDeclare(fanoutQueueB, true, false, false, null);
+                pubChannel.queueBind(fanoutQueueA, fanoutExchange, "");
+                pubChannel.queueBind(fanoutQueueB, fanoutExchange, "");
+                purgeQuietly(pubChannel, fanoutQueueA);
+                purgeQuietly(pubChannel, fanoutQueueB);
+                pubChannel.confirmSelect();
+                final Channel chA = consChannelA;
+                final Channel chB = consChannelB;
 
                 AtomicInteger receivedCountA = new AtomicInteger(0);
                 AtomicInteger receivedCountB = new AtomicInteger(0);
-                channel.basicConsume(fanoutQueueA, false, countingConsumer(scope, "FanoutConsumer_A", msgNum, receivedCountA, false, ch),
+                consChannelA.basicConsume(fanoutQueueA, false, countingConsumer(scope, "FanoutConsumer_A", msgNum, receivedCountA, false, chA),
                         consumerTag -> { });
-                channel.basicConsume(fanoutQueueB, false, countingConsumer(scope, "FanoutConsumer_B", msgNum, receivedCountB, false, ch),
+                consChannelB.basicConsume(fanoutQueueB, false, countingConsumer(scope, "FanoutConsumer_B", msgNum, receivedCountB, false, chB),
                         consumerTag -> { });
 
                 scope.step(2, 3, "向 Fanout 广播交换机投递 " + msgNum + " 条广播消息...");
                 for (int i = 1; i <= msgNum; i++) {
                     String msgId = "amqp-fan-" + i;
                     String message = "AMQP协议Fanout广播消息，num:" + i + ",time:" + System.currentTimeMillis();
-                    channel.basicPublish(fanoutExchange, "", persistentProps(msgId), message.getBytes(StandardCharsets.UTF_8));
+                    pubChannel.basicPublish(fanoutExchange, "", persistentProps(msgId), message.getBytes(StandardCharsets.UTF_8));
                     scope.send(i, msgNum, msgId, message, "fanoutExchange=" + fanoutExchange);
-                    channel.waitForConfirmsOrDie(5000);
+                    pubChannel.waitForConfirmsOrDie(5000);
                 }
 
                 scope.step(3, 3, "等待两个广播队列均完成全量消费确认...");
@@ -410,13 +431,14 @@ public class AotTestServiceImpl implements AotTestService {
                 return scope.verdict(pass, summary, String.format("耗时=%dms, vhost=%s, exchange=%s, queueA=%s, queueB=%s, 等待完成=%s",
                         scope.elapsedMs(), virtualHost, fanoutExchange, fanoutQueueA, fanoutQueueB, completed));
             } finally {
-                closeQuietly(channel, "Channel");
+                closeQuietly(consChannelA, "ConsumeChannelA");
+                closeQuietly(consChannelB, "ConsumeChannelB");
+                closeQuietly(pubChannel, "PublishChannel");
                 closeQuietly(connection, "Connection");
             }
         });
     }
 
-    @Override
     @TestCase(key = "aotTopicExchangeTest", name = "AMQP 通配符主题路由", category = CaseCategory.AOT, poc = "POC 4.4",
             desc = "Topic Exchange 基于 * 和 # 通配符模糊匹配路由", switchKey = "enabled-topic-exchange-test", params = {
         @Param(key = "url", cfg = "tlqcn.aot-test-config.url"),
@@ -433,7 +455,12 @@ public class AotTestServiceImpl implements AotTestService {
         if (effectiveKeys.length == 0) {
             effectiveKeys = new String[] {"*.orange.*", "lazy.#", "quick.brown.fox"};
         }
-        String patternToTest = effectiveKeys[0].trim();
+        // 优先挑选包含 * 或 # 的通配符模式，确保默认配置下真正覆盖通配符路由匹配
+        String patternToTest = Arrays.stream(effectiveKeys)
+                .map(String::trim)
+                .filter(k -> k.contains("*") || k.contains("#"))
+                .findFirst()
+                .orElse(effectiveKeys[0].trim());
         String matchedKey = deriveConcreteRoutingKey(patternToTest);
         String topicQueue = p.getString("queue", "") + "_topic";
         String topicExchange = p.getString("exchange", "") + "_topic";
@@ -447,32 +474,34 @@ public class AotTestServiceImpl implements AotTestService {
         final String[] bindKeys = effectiveKeys;
         CaseTemplate.run(log, PROTOCOL_TEST, "AOT-4", "AMQP协议-Topic通配符主题路由", "topicExchangeTest", params, scope -> {
             Connection connection = null;
-            Channel channel = null;
+            Channel pubChannel = null;
+            Channel consChannel = null;
             try {
                 scope.step(1, 3, "建立 AMQP 连接并声明 Topic 交换机与多通配符键绑定...");
                 connection = createConnection(parseEndpoint(p.getString("url", "")), virtualHost, username);
-                channel = connection.createChannel();
-                channel.basicQos(5);
-                channel.exchangeDeclare(topicExchange, "topic", true);
-                channel.queueDeclare(topicQueue, true, false, false, null);
-                purgeQuietly(channel, topicQueue);
+                pubChannel = connection.createChannel();
+                consChannel = connection.createChannel();
+                consChannel.basicQos(5);
+                pubChannel.exchangeDeclare(topicExchange, "topic", true);
+                pubChannel.queueDeclare(topicQueue, true, false, false, null);
+                purgeQuietly(pubChannel, topicQueue);
                 for (String routingKey : bindKeys) {
-                    channel.queueBind(topicQueue, topicExchange, routingKey.trim());
+                    pubChannel.queueBind(topicQueue, topicExchange, routingKey.trim());
                 }
-                channel.confirmSelect();
-                final Channel ch = channel;
+                pubChannel.confirmSelect();
+                final Channel cch = consChannel;
 
                 AtomicInteger receivedCount = new AtomicInteger(0);
-                channel.basicConsume(topicQueue, false, countingConsumer(scope, "TopicConsumer", msgNum, receivedCount, false, ch),
+                consChannel.basicConsume(topicQueue, false, countingConsumer(scope, "TopicConsumer", msgNum, receivedCount, false, cch),
                         consumerTag -> { });
 
                 scope.step(2, 3, "向 Topic 交换机发送 " + msgNum + " 条匹配通配符模式 <" + patternToTest + "> 的实体消息 (RoutingKey=<" + matchedKey + ">)...");
                 for (int i = 1; i <= msgNum; i++) {
                     String msgId = "amqp-top-" + i;
                     String message = "AMQP协议Topic消息，num:" + i + ",time:" + System.currentTimeMillis();
-                    channel.basicPublish(topicExchange, matchedKey, persistentProps(msgId), message.getBytes(StandardCharsets.UTF_8));
+                    pubChannel.basicPublish(topicExchange, matchedKey, persistentProps(msgId), message.getBytes(StandardCharsets.UTF_8));
                     scope.send(i, msgNum, msgId, message, "routingKey=" + matchedKey);
-                    channel.waitForConfirmsOrDie(5000);
+                    pubChannel.waitForConfirmsOrDie(5000);
                 }
 
                 scope.step(3, 3, "等待 Topic 通配符消费确认与消息核验...");
@@ -484,7 +513,8 @@ public class AotTestServiceImpl implements AotTestService {
                 return scope.verdict(pass, summary, String.format("耗时=%dms, vhost=%s, exchange=%s, boundPattern=%s, publishKey=%s, 等待完成=%s",
                         scope.elapsedMs(), virtualHost, topicExchange, patternToTest, matchedKey, completed));
             } finally {
-                closeQuietly(channel, "Channel");
+                closeQuietly(consChannel, "ConsumeChannel");
+                closeQuietly(pubChannel, "PublishChannel");
                 closeQuietly(connection, "Connection");
             }
         });

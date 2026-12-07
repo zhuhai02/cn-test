@@ -59,9 +59,9 @@ public class SeekAndOrderCases extends FunctionTestSupport {
         @Param(key = "seekIndex", value = "1") })
     public void messageSeekTest(CaseParams p) {
         prepare(p);
-        int seekTotal = getParamInt("msgNum", 10);
+        int seekTotal = Math.max(2, getParamInt("msgNum", 10));
         int seekIndex = getParamInt("seekIndex", 5);
-        if (seekIndex >= seekTotal)
+        if (seekIndex < 0 || seekIndex >= seekTotal)
             seekIndex = Math.max(0, seekTotal / 2);
         int expectedAfterSeek = seekTotal - seekIndex;
 
@@ -155,6 +155,9 @@ public class SeekAndOrderCases extends FunctionTestSupport {
             log.info(FUNCTION_TEST, "回溯前消费统计: 已消费 {} 条", consumedBeforeSeek.get());
 
             scope.step(3, 4, "按位点回溯：resetCursor 重置游标至目标 MessageId...");
+            if (targetSeekId == null) {
+                return scope.fail("未能采集到目标回溯位点 MessageId (seekIndex=" + seekIdx + ")", null);
+            }
             // 回溯前先结算：客户端的确认是分组延迟发送的（毫秒级一批），必须等首批消息的 ACK 全部送达 Broker 后再回溯。
             // 若回溯先于迟到的 ACK 被处理，迟到 ACK 会把已回溯出来的消息再次标记为已确认，导致重投不完整（实测漏投最后一条或全部不重投）
             Thread.sleep(500);
@@ -178,6 +181,9 @@ public class SeekAndOrderCases extends FunctionTestSupport {
             scope.step(4, 4, "按时间戳回溯：resetCursor 重置游标到第 " + timeSeekIndex + " 条消息的发布时间...");
             // publish_time 由生产端写入消息元数据，回溯落点以它为准，不受测试机与 Broker 时钟偏差影响
             long targetTimestamp = publishTimes[timeSeekIndex];
+            if (targetTimestamp <= 0) {
+                return scope.fail("首次消费未能采集到目标消息发布时间戳 (timeSeekIndex=" + timeSeekIndex + ")", null);
+            }
             Thread.sleep(500); // 同上：等上一阶段重投消息的 ACK 刷出并处理完毕，避免串入本阶段统计
             seekPhase.set(2);
             tlqcnAdmin.topics().resetCursor(seekTopic, "seek_sub", targetTimestamp);
@@ -197,7 +203,7 @@ public class SeekAndOrderCases extends FunctionTestSupport {
                     "   [时间戳回溯核验] 目标时间戳: {} (第{}条消息的发布时间), 回溯首条实际值: {}, 实际接收序列: {}, 严格单调保序: {}, 后续消息完整重投: {}",
                     targetTimestamp, timeSeekIndex, firstAfterTimeSeekVal, afterTimeSeekValues, tsMonotonic, tsComplete);
 
-            boolean countPass = consumedBeforeSeek.get() >= seekTotal && consumedAfterSeek.get() >= expectedAfterSeek;
+            boolean countPass = consumedBeforeSeek.get() >= seekTotal && seekComplete;
             boolean seekByPositionPass = valueMatches && seqMonotonic && seekComplete;
             boolean seekByTimePass = tsValueMatches && tsMonotonic && tsComplete;
             boolean pass = countPass && seekByPositionPass && seekByTimePass;
@@ -259,12 +265,13 @@ public class SeekAndOrderCases extends FunctionTestSupport {
                 List<Long> receivedList = new ArrayList<>();
                 for (int i = 0; i < totalMsg; i++) {
                     Message<Long> msg = consumer.receive(5, TimeUnit.SECONDS);
-                    if (msg != null) {
-                        receivedList.add(msg.getValue());
-                        consumer.acknowledge(msg);
-                        scope.receive(i + 1, totalMsg, "order_consumer",
-                                msg.getMessageId(), msg.getValue(), "顺序单调校验");
+                    if (msg == null) {
+                        break;
                     }
+                    receivedList.add(msg.getValue());
+                    consumer.acknowledge(msg);
+                    scope.receive(i + 1, totalMsg, "order_consumer",
+                            msg.getMessageId(), msg.getValue(), "顺序单调校验");
                 }
 
                 boolean orderPreserved = (receivedList.size() == totalMsg);
@@ -365,7 +372,10 @@ public class SeekAndOrderCases extends FunctionTestSupport {
                     countMap.put(key, countMap.getOrDefault(key, 0) + 1);
                     scope.receive(i + 1, totalMsg, "partition_order_consumer",
                             msg.getMessageId(), val, "key=" + key + ", seq=" + seq);
-                    if (seq >= 0 && lastSeqMap.containsKey(key) && seq <= lastSeqMap.get(key)) {
+                    if (seq < 0) {
+                        orderViolated = true;
+                        log.error(FUNCTION_TEST, "分区消息体格式异常无法解析 seq: key<{}>, val<{}>", key, val);
+                    } else if (lastSeqMap.containsKey(key) && seq <= lastSeqMap.get(key)) {
                         orderViolated = true;
                         log.error(FUNCTION_TEST, "分区顺序破坏: key<{}> 出现逆序/重序 (当前seq={}, 前一seq={})", key, seq,
                                 lastSeqMap.get(key));
@@ -408,8 +418,9 @@ public class SeekAndOrderCases extends FunctionTestSupport {
         prepare(p);
         String baseTopic = getParamString("topic", topic);
         String orderRetryTopic = baseTopic + (baseTopic.endsWith("_order_retry") ? "" : "_order_retry");
-        int totalMsg = getParamInt("msgNum", 10);
-        final long failSeq = getParamLong("failSeq", 3L);
+        int totalMsg = Math.max(2, getParamInt("msgNum", 10));
+        long rawFailSeq = getParamLong("failSeq", 3L);
+        final long failSeq = (rawFailSeq >= 0 && rawFailSeq < totalMsg) ? rawFailSeq : Math.max(0, totalMsg / 2);
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("topic", orderRetryTopic);
         params.put("msgNum", totalMsg);
@@ -450,9 +461,10 @@ public class SeekAndOrderCases extends FunctionTestSupport {
 
                     Long seq = msg.getValue();
                     if (seq == failSeq && !simulatedFailDone.get()) {
-                        log.warn(FUNCTION_TEST, "   [模拟失败] 命中序号<{}>, msgId<{}>，触发阻塞式重投 redeliverUnacknowledgedMessages...",
+                        log.warn(FUNCTION_TEST, "   [模拟失败] 命中序号<{}>, msgId<{}>，等待前置分组ACK刷出后触发 redeliverUnacknowledgedMessages...",
                                 seq, msg.getMessageId());
                         simulatedFailDone.set(true);
+                        Thread.sleep(300);
                         consumer.redeliverUnacknowledgedMessages();
                         Thread.sleep(2000);
                     } else {

@@ -64,24 +64,29 @@ public class LimitsCases extends FunctionTestSupport {
         params.put("topicPrefix", priorityTopicPrefix);
         params.put("serviceUrl", serviceUrl);
         CaseTemplate.run(log, FUNCTION_TEST, "POC-3.20", "消息优先级测试-多队列优先级", "messagePriorityTest", params, scope -> {
+            if (totalPriority <= 0) {
+                return scope.fail("priorityCount 必须大于 0，当前=" + totalPriority, null);
+            }
+            TlqcnProperties.Authentication auth = tlqcnProperties.getClient() != null
+                    ? tlqcnProperties.getClient().getAuthentication()
+                    : null;
             scope.step(1, 2, "清理并执行绝对优先级模式测试 (高优先级必须先被消费完)...");
             for (int i = 0; i < totalPriority; i++)
                 clearAndCreateTopic(priorityTopicPrefix + i);
-            PriorityUtil.startTest(totalPriority, priorityTopicPrefix, serviceUrl, true);
+            PriorityUtil.ModeResult absRes = PriorityUtil.runMode(totalPriority, priorityTopicPrefix, serviceUrl, auth, true);
 
             scope.step(2, 2, "清理并执行权重轮询优先级模式测试...");
             for (int i = 0; i < totalPriority; i++)
                 clearAndCreateTopic(priorityTopicPrefix + i);
-            PriorityUtil.startTest(totalPriority, priorityTopicPrefix, serviceUrl, false);
+            PriorityUtil.ModeResult weightRes = PriorityUtil.runMode(totalPriority, priorityTopicPrefix, serviceUrl, auth, false);
 
             long duration = scope.elapsedMs();
-            // 汇总 PriorityUtil 内部两种模式的子判定（任一失败即失败），不再硬编码通过
-            Boolean subPass = TestLogHelper.allPass();
-            boolean pass = Boolean.TRUE.equals(subPass);
+            boolean pass = absRes.pass() && weightRes.pass();
             String summary = pass
                     ? "绝对优先级与权重轮询优先级两种模式子判定均通过"
-                    : "优先级测试子判定未全部通过，详见上方各模式判定明细";
-            return scope.verdict(pass, summary, "耗时: " + duration + "ms");
+                    : String.format("优先级测试子判定未全部通过: 绝对模式=%s, 权重模式=%s", absRes.pass(), weightRes.pass());
+            String detail = String.format("绝对模式(%s); 权重模式(%s); 耗时: %dms", absRes.summary(), weightRes.summary(), duration);
+            return scope.verdict(pass, summary, detail);
         });
     }
     // ====================================================================================
@@ -135,20 +140,24 @@ public class LimitsCases extends FunctionTestSupport {
                 MessageId rejectedId = producer.send(overPayload);
                 log.error(FUNCTION_TEST, "   超限消息未被拒绝（异常）！msgId<{}>", rejectedId);
             } catch (Exception e) {
+                if (Thread.currentThread().isInterrupted() || e instanceof InterruptedException) {
+                    throw e;
+                }
                 phase2Pass = true;
                 log.info(FUNCTION_TEST, "   [超限拦截取证] 超限消息({}B)已按预期被服务端拦截拒绝: {}", overSize, e.getMessage());
             }
 
             scope.step(4, 4, "阶段3: 拒绝后再次发送合规消息，断言客户端与服务端连接未污染...");
-            byte[] okPayload2 = new byte[64];
+            int recoverSize = Math.min(64, okSize);
+            byte[] okPayload2 = new byte[recoverSize];
             MessageId okId2 = producer.send(okPayload2);
             boolean phase3Pass = (okId2 != null);
-            scope.send(3, 3, okId2, "合规恢复消息(64B)", "阶段3-链路恢复正常");
+            scope.send(3, 3, okId2, "合规恢复消息(" + recoverSize + "B)", "阶段3-链路恢复正常");
 
             long duration = scope.elapsedMs();
             boolean pass = phase1Pass && phase2Pass && phase3Pass;
-            String summary = String.format("消息超长拒绝验证%s (阈值=%dB): 合规发送(%dB)=%s, 超限拦截(%dB)=%s, 异常恢复(64B)=%s",
-                    pass ? "通过" : "未达预期", maxMessageSize, okSize, phase1Pass, overSize, phase2Pass, phase3Pass);
+            String summary = String.format("消息超长拒绝验证%s (阈值=%dB): 合规发送(%dB)=%s, 超限拦截(%dB)=%s, 异常恢复(%dB)=%s",
+                    pass ? "通过" : "未达预期", maxMessageSize, okSize, phase1Pass, overSize, phase2Pass, recoverSize, phase3Pass);
 
             return scope.verdict(pass, summary,
                     "耗时: " + duration + "ms");
@@ -177,10 +186,8 @@ public class LimitsCases extends FunctionTestSupport {
         prepare(p);
         String baseTopic = getParamString("topic", topic);
         String bpTopic = baseTopic + (baseTopic.endsWith("_backpressure") ? "" : "_backpressure");
-        clearAndCreateTopic(bpTopic);
 
-        TlqcnProperties.BackpressureTestConfig bpCfg = tlqcnProperties.getFunctionTestConfig()
-                .getBackpressureTestConfig();
+        TlqcnProperties.BackpressureTestConfig bpCfg = fc().getBackpressureTestConfig();
         if (bpCfg == null)
             bpCfg = new TlqcnProperties.BackpressureTestConfig();
 
@@ -192,6 +199,7 @@ public class LimitsCases extends FunctionTestSupport {
         final long slowConsumeSleepMs = getParamLong("slowConsumeSleepMs",
                 bpCfg.getSlowConsumeSleepMs() >= 0 ? bpCfg.getSlowConsumeSleepMs() : 200L);
         final int receiverQueueSize = bpCfg.getReceiverQueueSize() > 0 ? bpCfg.getReceiverQueueSize() : 10;
+        final long heapSampleIntervalMs = bpCfg.getHeapSampleIntervalMs() > 0 ? bpCfg.getHeapSampleIntervalMs() : 2000L;
         final long heapGrowthLimitBytes = (bpCfg.getHeapGrowthLimitMb() > 0 ? bpCfg.getHeapGrowthLimitMb() : 128L)
                 * 1024 * 1024;
         final double heapMaxUsageRatio = bpCfg.getHeapMaxUsageRatio() > 0 ? bpCfg.getHeapMaxUsageRatio() : 0.80;
@@ -208,6 +216,7 @@ public class LimitsCases extends FunctionTestSupport {
         params.put("testDurationMs", testDurationMs);
         params.put("slowConsumeSleepMs", slowConsumeSleepMs);
         CaseTemplate.run(log, FUNCTION_TEST, "POC-5.3", "背压机制-高压生产内存不OOM", "backpressureTest", params, scope -> {
+            clearAndCreateTopic(bpTopic);
 
             MemoryMXBean memoryMXBean = ManagementFactory.getMemoryMXBean();
             long baselineHeap = memoryMXBean.getHeapMemoryUsage().getUsed();
@@ -223,7 +232,8 @@ public class LimitsCases extends FunctionTestSupport {
             AtomicLong consumeCount = new AtomicLong(0);
             AtomicLong peakHeap = new AtomicLong(baselineHeap);
             AtomicInteger oomFlag = new AtomicInteger(0);
-            AtomicInteger inflightConsume = new AtomicInteger(0);
+            AtomicInteger maxInflight = new AtomicInteger(0);
+            AtomicInteger inflightSend = new AtomicInteger(0);
 
             Thread producerThread = null;
             Thread monitorThread = null;
@@ -240,7 +250,6 @@ public class LimitsCases extends FunctionTestSupport {
                         .messageListener((c, msg) -> {
                             if (!running.get())
                                 return;
-                            inflightConsume.incrementAndGet();
                             try {
                                 if (slowConsumeSleepMs > 0)
                                     Thread.sleep(slowConsumeSleepMs);
@@ -256,8 +265,6 @@ public class LimitsCases extends FunctionTestSupport {
                                 } else {
                                     log.error(FUNCTION_TEST, "慢消费 ACK 异常", e);
                                 }
-                            } finally {
-                                inflightConsume.decrementAndGet();
                             }
                         })
                         .subscribe();
@@ -275,17 +282,18 @@ public class LimitsCases extends FunctionTestSupport {
                 for (int i = 0; i < payload.length; i++)
                     payload[i] = (byte) (i % 256);
 
-                scope.step(2, 3, "启动高频堆采样与高压生产线程 (持续 " + (testDurationMs / 1000) + " 秒)...");
+                scope.step(2, 3, "启动高频堆采样与异步高压生产线程 (持续 " + (testDurationMs / 1000) + " 秒)...");
                 monitorThread = new Thread(() -> {
-                    while (running.get()) {
+                    while (running.get() && !Thread.currentThread().isInterrupted()) {
                         try {
                             long used = memoryMXBean.getHeapMemoryUsage().getUsed();
                             peakHeap.accumulateAndGet(used, Math::max);
-                            log.info(FUNCTION_TEST, "   [堆内存采样] used={}MB, peak={}MB, sendOk={}, blocked={}",
+                            log.info(FUNCTION_TEST, "   [堆内存采样] used={}MB, peak={}MB, sendOk={}, inflight={}, blocked={}",
                                     used / (1024 * 1024), peakHeap.get() / (1024 * 1024), sendSuccess.get(),
-                                    sendBlockedCount.get());
-                            Thread.sleep(2000);
+                                    inflightSend.get(), sendBlockedCount.get());
+                            Thread.sleep(heapSampleIntervalMs);
                         } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
                             break;
                         } catch (OutOfMemoryError oom) {
                             oomFlag.set(1);
@@ -299,28 +307,52 @@ public class LimitsCases extends FunctionTestSupport {
                 Producer<byte[]> finalProducer = producer;
                 producerThread = new Thread(() -> {
                     long deadline = System.currentTimeMillis() + testDurationMs;
-                    while (running.get() && System.currentTimeMillis() < deadline) {
+                    while (running.get() && !Thread.currentThread().isInterrupted()
+                            && System.currentTimeMillis() < deadline) {
                         long t0 = System.currentTimeMillis();
                         try {
-                            finalProducer.send(payload);
-                            long cost = System.currentTimeMillis() - t0;
-                            totalSendCostMs.addAndGet(cost);
-                            sendSuccess.incrementAndGet();
-                            if (cost > blockThresholdMs)
+                            int curInflight = inflightSend.incrementAndGet();
+                            maxInflight.accumulateAndGet(curInflight, Math::max);
+                            // 使用 sendAsync 才能真正打满 maxPendingMessages 并触发 blockIfQueueFull 背压阻塞
+                            finalProducer.sendAsync(payload).whenComplete((mid, ex) -> {
+                                inflightSend.decrementAndGet();
+                                if (ex == null) {
+                                    sendSuccess.incrementAndGet();
+                                } else {
+                                    sendFail.incrementAndGet();
+                                }
+                            });
+                            long submitCost = System.currentTimeMillis() - t0;
+                            totalSendCostMs.addAndGet(submitCost);
+                            if (submitCost > blockThresholdMs || curInflight >= maxPendingMessages) {
                                 sendBlockedCount.incrementAndGet();
-                        } catch (TlqcnClientException e) {
-                            sendFail.incrementAndGet();
+                            }
                         } catch (OutOfMemoryError oom) {
+                            inflightSend.decrementAndGet();
                             oomFlag.set(1);
                             break;
+                        } catch (Exception e) {
+                            inflightSend.decrementAndGet();
+                            sendFail.incrementAndGet();
                         }
                     }
+                    try {
+                        finalProducer.flush();
+                    } catch (Exception ignored) {
+                    }
                 }, "bp-producer");
+                producerThread.setDaemon(true);
                 producerThread.start();
                 producerThread.join(testDurationMs + 30_000);
                 running.set(false);
-                if (monitorThread.isAlive())
+                if (producerThread.isAlive()) {
+                    producerThread.interrupt();
+                    producerThread.join(3000);
+                }
+                if (monitorThread.isAlive()) {
+                    monitorThread.interrupt();
                     monitorThread.join(3000);
+                }
 
                 scope.step(3, 3, "核验背压生效与堆内存边界判定...");
                 long peak = peakHeap.get();
@@ -329,26 +361,39 @@ public class LimitsCases extends FunctionTestSupport {
                 long fail = sendFail.get();
                 long blocked = sendBlockedCount.get();
                 long consumed = consumeCount.get();
-                long avgSendCost = success + fail > 0 ? totalSendCostMs.get() / (success + fail) : 0;
+                long totalAttempts = success + fail;
+                long avgSendCost = totalAttempts > 0 ? totalSendCostMs.get() / totalAttempts : 0;
 
                 boolean noOom = oomFlag.get() == 0;
                 boolean heapBounded = growth <= heapGrowthLimitBytes
                         && (maxHeap <= 0 || peak <= (long) (maxHeap * heapMaxUsageRatio));
-                boolean backpressureObserved = blocked > 0 || avgSendCost > avgSendCostThresholdMs || fail > 0;
+                // 必须有实际成功发送，不能在 Broker 不可用/全失败时误判通过
+                boolean backpressureObserved = success > 0
+                        && (blocked > 0 || maxInflight.get() >= maxPendingMessages || avgSendCost > avgSendCostThresholdMs);
                 boolean pass = noOom && heapBounded && backpressureObserved;
 
                 long duration = scope.elapsedMs();
-                String summary = String.format("背压机制验证%s: 无OOM=%s, 堆内存有上界=%s(增长%dMB), 背压触发=%s(阻塞%d次,均耗%dms)",
+                String summary = String.format("背压机制验证%s: 无OOM=%s, 堆内存有上界=%s(增长%dMB), 背压触发=%s(阻塞/触顶%d次,峰值在途%d/%d,均耗%dms)",
                         pass ? "通过" : "未达预期", noOom, heapBounded, growth / (1024 * 1024), backpressureObserved, blocked,
-                        avgSendCost);
-                String detail = String.format("发送成功=%d, 消费处理=%d, 基线堆=%dMB, 峰值堆=%dMB",
-                        success, consumed, baselineHeap / (1024 * 1024), peak / (1024 * 1024));
+                        maxInflight.get(), maxPendingMessages, avgSendCost);
+                String detail = String.format("发送成功=%d, 失败=%d, 消费处理=%d, 基线堆=%dMB, 峰值堆=%dMB",
+                        success, fail, consumed, baselineHeap / (1024 * 1024), peak / (1024 * 1024));
 
                 return scope.verdict(pass, summary, detail);
             } finally {
                 running.set(false);
+                if (producerThread != null && producerThread.isAlive()) {
+                    producerThread.interrupt();
+                }
+                if (monitorThread != null && monitorThread.isAlive()) {
+                    monitorThread.interrupt();
+                }
                 TestLogHelper.safeClose(producer, "BpProducer", log, FUNCTION_TEST);
                 TestLogHelper.safeClose(consumer, "BpConsumer", log, FUNCTION_TEST);
+                try {
+                    tlqcnAdmin.topics().delete(bpTopic, true);
+                } catch (Exception ignored) {
+                }
             }
         });
     }

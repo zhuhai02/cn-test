@@ -77,17 +77,20 @@ public class TransactionCases extends FunctionTestSupport {
             Consumer<String> out2Cons = null;
             try {
                 scope.step(1, 3, "构建启用事务能力的客户端与收发端...");
-                client = TlqcnClient.builder().serviceUrl(serviceUrl).enableTransaction(true).build();
+                client = buildTransactionClient();
 
                 inProd = client.newProducer(Schema.STRING).topic(inputTopic).create();
                 out1Prod = client.newProducer(Schema.STRING).topic(outputTopicOne).create();
                 out2Prod = client.newProducer(Schema.STRING).topic(outputTopicTwo).create();
 
                 inCons = client.newConsumer(Schema.STRING).subscriptionName("sub").topic(inputTopic)
+                        .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                         .subscribe();
                 out1Cons = client.newConsumer(Schema.STRING).subscriptionName("sub").topic(outputTopicOne)
+                        .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                         .subscribe();
                 out2Cons = client.newConsumer(Schema.STRING).subscriptionName("sub").topic(outputTopicTwo)
+                        .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
                         .subscribe();
 
                 scope.step(2, 3, "发送源消息，开启事务，在事务中生产输出消息并确认输入消息...");
@@ -95,20 +98,24 @@ public class TransactionCases extends FunctionTestSupport {
                 MessageId inSendId = inProd.send(inPayload);
                 scope.send(1, 1, inSendId, inPayload, "事务输入源消息");
                 Message<String> inMsg = inCons.receive(5, TimeUnit.SECONDS);
+                if (inMsg == null) {
+                    return scope.fail("超时未收到事务输入源消息", "耗时: " + scope.elapsedMs() + "ms");
+                }
                 scope.receive(1, 1, "tx_in_consumer", inMsg.getMessageId(), inMsg.getValue(),
                         "收到事务输入源消息");
 
-                Transaction txn = client.newTransaction().withTransactionTimeout(10, TimeUnit.SECONDS).build().get();
+                Transaction txn = client.newTransaction().withTransactionTimeout(10, TimeUnit.SECONDS).build()
+                        .get(15, TimeUnit.SECONDS);
                 log.info(FUNCTION_TEST, "   [开启事务] TxnID<{}>", txn.getTxnID());
 
                 MessageId out1SendId = out1Prod.newMessage(txn).value("Output1 via Txn").send();
                 scope.send(1, 2, out1SendId, "Output1 via Txn", "事务内发送至out1");
                 MessageId out2SendId = out2Prod.newMessage(txn).value("Output2 via Txn").send();
                 scope.send(2, 2, out2SendId, "Output2 via Txn", "事务内发送至out2");
-                inCons.acknowledgeAsync(inMsg.getMessageId(), txn).get();
+                inCons.acknowledgeAsync(inMsg.getMessageId(), txn).get(15, TimeUnit.SECONDS);
 
                 log.info(FUNCTION_TEST, "   [提交事务] 执行 txn.commit()...");
-                txn.commit().get();
+                txn.commit().get(15, TimeUnit.SECONDS);
 
                 scope.step(3, 3, "校验事务提交后两个输出主题均成功收到已确认消息...");
                 Message<String> out1Msg = out1Cons.receive(5, TimeUnit.SECONDS);
@@ -163,7 +170,7 @@ public class TransactionCases extends FunctionTestSupport {
             Consumer<String> consumer = null;
             try {
                 scope.step(1, 3, "构建事务客户端与消费者...");
-                client = TlqcnClient.builder().serviceUrl(serviceUrl).enableTransaction(true).build();
+                client = buildTransactionClient();
                 consumer = client.newConsumer(Schema.STRING)
                         .topic(txTopic)
                         .consumerName("tx_rollback_consumer")
@@ -175,21 +182,35 @@ public class TransactionCases extends FunctionTestSupport {
                 producer = client.newProducer(Schema.STRING).topic(txTopic).create();
 
                 scope.step(2, 3, "开启事务发送半消息，随后执行 txn.abort() 显式回滚...");
-                Transaction txn = client.newTransaction().withTransactionTimeout(30, TimeUnit.SECONDS).build().get();
+                Transaction txn = client.newTransaction().withTransactionTimeout(30, TimeUnit.SECONDS).build()
+                        .get(15, TimeUnit.SECONDS);
                 String txRollbackPayload = "tx-rollback-msg";
                 MessageId rollbackMsgId = producer.newMessage(txn).value(txRollbackPayload).send();
                 scope.send(1, 1, rollbackMsgId, txRollbackPayload, "事务内半消息(待回滚)");
                 log.info(FUNCTION_TEST, "已发送事务半消息，执行 abort() 废弃事务<{}>...", txn.getTxnID());
-                txn.abort().get();
+                txn.abort().get(15, TimeUnit.SECONDS);
 
-                scope.step(3, 3, "消费端等待拉取，断言回滚半消息对业务绝对不可见...");
+                scope.step(3, 3, "消费端等待拉取，断言回滚半消息对业务绝对不可见且消费链路健康...");
                 Message<String> receivedMsg = consumer.receive(6, TimeUnit.SECONDS);
+                boolean rollbackInvisible = (receivedMsg == null);
+                boolean healthControlPass = false;
+                if (rollbackInvisible) {
+                    String probePayload = "tx-rollback-health-probe-" + System.currentTimeMillis();
+                    producer.send(probePayload);
+                    Message<String> probeMsg = consumer.receive(5, TimeUnit.SECONDS);
+                    if (probeMsg != null && probePayload.equals(probeMsg.getValue())) {
+                        consumer.acknowledge(probeMsg);
+                        healthControlPass = true;
+                    }
+                }
 
                 long duration = scope.elapsedMs();
-                boolean pass = (receivedMsg == null);
+                boolean pass = rollbackInvisible && healthControlPass;
                 String summary = pass
-                        ? "事务回滚验证通过: 事务Abort后半消息被彻底丢弃，消费端未收到任何消息"
-                        : "事务回滚验证失败: 消费端意外收到了已回滚的消息: " + (receivedMsg != null ? receivedMsg.getValue() : "null");
+                        ? "事务回滚验证通过: 事务Abort后半消息不可见，且对照普通消息正常消费"
+                        : (!rollbackInvisible
+                                ? "事务回滚验证失败: 消费端意外收到了已回滚的消息: " + receivedMsg.getValue()
+                                : "事务回滚验证失败: 消费端健康对照消息未能接收，消费链路异常");
 
                 return scope.verdict(pass, summary, "耗时: " + duration + "ms");
             } finally {
@@ -286,5 +307,18 @@ public class TransactionCases extends FunctionTestSupport {
                 TestLogHelper.safeClose(producer, "IdempotentProducer", log, FUNCTION_TEST);
             }
         });
+    }
+
+    private TlqcnClient buildTransactionClient() throws TlqcnClientException {
+        ClientBuilder builder = TlqcnClient.builder()
+                .serviceUrl(serviceUrl)
+                .enableTransaction(true);
+        if (tlqcnProperties.getClient() != null && tlqcnProperties.getClient().getAuthentication() != null
+                && tlqcnProperties.getClient().getAuthentication().isEnabled()
+                && tlqcnProperties.getClient().getAuthentication().getToken() != null
+                && !tlqcnProperties.getClient().getAuthentication().getToken().isBlank()) {
+            builder.authentication(AuthenticationFactory.token(tlqcnProperties.getClient().getAuthentication().getToken()));
+        }
+        return builder.build();
     }
 }

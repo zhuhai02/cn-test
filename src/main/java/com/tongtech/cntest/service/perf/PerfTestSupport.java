@@ -307,8 +307,17 @@ public abstract class PerfTestSupport extends PerfMetricsSupport {
         }
         try {
             log.info("" + beanName() + " 重新构建 TlqcnAdmin: {}", httpUrl);
+            var adminBuilder = TlqcnAdmin.builder().serviceHttpUrl(httpUrl.trim());
+            if (tlqcnProperties != null && tlqcnProperties.getClient() != null
+                    && tlqcnProperties.getClient().getAuthentication() != null
+                    && tlqcnProperties.getClient().getAuthentication().isEnabled()
+                    && tlqcnProperties.getClient().getAuthentication().getToken() != null
+                    && !tlqcnProperties.getClient().getAuthentication().getToken().isBlank()) {
+                adminBuilder.authentication(
+                        AuthenticationFactory.token(tlqcnProperties.getClient().getAuthentication().getToken()));
+            }
             TlqcnAdmin oldAdmin = this.tlqcnAdmin;
-            this.tlqcnAdmin = TlqcnAdmin.builder().serviceHttpUrl(httpUrl).build();
+            this.tlqcnAdmin = adminBuilder.build();
             this.serviceHttpUrl = httpUrl;
             if (oldAdmin != null && oldAdmin != initialSpringAdmin) {
                 try {
@@ -414,7 +423,7 @@ public abstract class PerfTestSupport extends PerfMetricsSupport {
             try {
                 return client.newProducer(Schema.BYTES)
                         .topic(topic)
-                        .sendTimeout(0, TimeUnit.SECONDS)
+                        .sendTimeout(30, TimeUnit.SECONDS)
                         .batchingMaxPublishDelay(batchingMaxPublishDelay, TimeUnit.MILLISECONDS)
                         .batchingMaxMessages(batchingMaxMessages)
                         .batchingMaxBytes(5 * 1024 * 1024)
@@ -432,7 +441,7 @@ public abstract class PerfTestSupport extends PerfMetricsSupport {
                     }
                     return client.newProducer(Schema.BYTES)
                             .topic(topic)
-                            .sendTimeout(0, TimeUnit.SECONDS)
+                            .sendTimeout(30, TimeUnit.SECONDS)
                             .batchingMaxPublishDelay(batchingMaxPublishDelay, TimeUnit.MILLISECONDS)
                             .batchingMaxMessages(batchingMaxMessages)
                             .batchingMaxBytes(5 * 1024 * 1024)
@@ -632,13 +641,7 @@ public abstract class PerfTestSupport extends PerfMetricsSupport {
                 double receivedRate = messagesReceived.sumThenReset() / elapsed;
                 double receivedThroughput = bytesReceived.sumThenReset() / elapsed / 1024.0 / 1024.0;
 
-                List<Long> latList = new ArrayList<>();
-                Long latItem;
-                while ((latItem = latencySamples.poll()) != null) {
-                    latList.add(latItem);
-                }
-                // 重置当前窗口采样配额
-                sampleCount.set(0);
+                List<Long> latList = drainWindowLatencySamples();
 
                 String rtInfo = "";
                 if (!latList.isEmpty()) {
@@ -656,12 +659,7 @@ public abstract class PerfTestSupport extends PerfMetricsSupport {
                 }
 
                 // 端到端 (S2C: Send-to-Consume) 传输时延提取 (对标 POC 9.3)
-                List<Long> s2cLatList = new ArrayList<>();
-                Long s2cItem;
-                while ((s2cItem = s2cLatencySamples.poll()) != null) {
-                    s2cLatList.add(s2cItem);
-                }
-                s2cSampleCount.set(0);
+                List<Long> s2cLatList = drainWindowS2cSamples();
 
                 String s2cRtInfo = "";
                 if (!s2cLatList.isEmpty()) {
@@ -690,11 +688,11 @@ public abstract class PerfTestSupport extends PerfMetricsSupport {
 
                 producerLog.info(PERF_PRODUCER_TEST,
                         "生产指标: {} msg/s --- {} MB/s --- 总发送 {} msg{}",
-                        THROUGHPUTFORMAT.format(sentRate), THROUGHPUTFORMAT.format(sentThroughput), produceNum.get(), rtInfo);
+                        formatThroughput(sentRate), formatThroughput(sentThroughput), produceNum.get(), rtInfo);
 
                 consumerLog.info(PERF_CONSUMER_TEST,
                         "消费指标: {} msg/s --- {} MB/s --- 总接收 {} msg{}",
-                        THROUGHPUTFORMAT.format(receivedRate), THROUGHPUTFORMAT.format(receivedThroughput), consumerNumCount.get(), s2cRtInfo);
+                        formatThroughput(receivedRate), formatThroughput(receivedThroughput), consumerNumCount.get(), s2cRtInfo);
 
                 oldTime = now;
             }
@@ -750,8 +748,22 @@ public abstract class PerfTestSupport extends PerfMetricsSupport {
         }
     }
 
-    protected void clearAndCreateTopic(int partitionNum) {
-        clearAndCreatePartitionedTopic(this.topic, partitionNum);
+    protected void awaitAndCancelWorkers(List<Future<?>> workerFutures, CountDownLatch latch, long timeoutSec) {
+        if (latch != null) {
+            try {
+                latch.await(timeoutSec, TimeUnit.SECONDS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if (workerFutures != null) {
+            for (Future<?> f : workerFutures) {
+                if (f != null && !f.isDone()) {
+                    f.cancel(true);
+                }
+            }
+            workerFutures.clear();
+        }
     }
 
     protected void runSyncWorker(Producer<byte[]> producer, int msgSize, CountDownLatch latch) {
@@ -767,6 +779,9 @@ public abstract class PerfTestSupport extends PerfMetricsSupport {
                     bytesSent.add(msgSize);
                     produceNum.incrementAndGet();
                 } catch (Exception e) {
+                    if (isProduceStop.get() || Thread.currentThread().isInterrupted()) {
+                        break;
+                    }
                     sendFailCount.incrementAndGet();
                     producerLog.error(PERF_PRODUCER_TEST, "同步发送消息异常: {}", e.getMessage(), e);
                     if (isFatalClientException(e)) {

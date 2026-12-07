@@ -42,6 +42,12 @@
       --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.03);
       --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.06), 0 2px 4px -1px rgba(0, 0, 0, 0.04);
       --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.08), 0 4px 6px -2px rgba(0, 0, 0, 0.04);
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    }
+
+    @keyframes spin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
     }
 
     * {
@@ -1252,7 +1258,7 @@
       <div class="sidebar-menu">
         <button class="tab-btn active" data-tab="FUNCTION">
           <span class="tab-label">📌 原生功能测试</span>
-          <span class="tab-badge">28项</span>
+          <span class="tab-badge">29项</span>
         </button>
         <button class="tab-btn" data-tab="ROT">
           <span class="tab-label">🚀 RocketMQ 适配</span>
@@ -1344,6 +1350,7 @@
             <button class="status-filter-btn active" data-status="ALL" title="显示全部">全部</button>
             <button class="status-filter-btn status-pass-btn" data-status="SUCCESS" title="只看通过">已通过</button>
             <button class="status-filter-btn status-fail-btn" data-status="FAILED" title="只看失败">失败 (<span id="failedFilterBadge">0</span>)</button>
+            <button class="status-filter-btn" data-status="SKIPPED" title="只看跳过">跳过 (<span id="skippedFilterBadge">0</span>)</button>
             <button class="status-filter-btn status-idle-btn" data-status="IDLE" title="只看未执行">未执行</button>
           </div>
         </div>
@@ -1477,7 +1484,10 @@
   </div>
 
   <script>
-    // ===== 控制台鉴权：所有 /api 请求自动携带 X-Console-Token（来自 tlqcn.console.token），401 时提示输入 =====
+    // ===== 控制台鉴权：所有 /api 请求自动携带 X-Console-Token（来自 tlqcn.console.token），401 时防弹窗风暴 =====
+    let authCancelled = false;
+    let authPromptActive = false;
+
     function authHeaders() {
       const t = localStorage.getItem('consoleToken');
       return t ? { 'X-Console-Token': t } : {};
@@ -1487,16 +1497,24 @@
       const originalFetch = window.fetch.bind(window);
       window.fetch = async (input, init) => {
         const opts = Object.assign({}, init || {});
+        const silent = Boolean(opts._silentAuth);
+        delete opts._silentAuth;
         opts.headers = Object.assign({}, (init && init.headers) || {}, authHeaders());
         const res = await originalFetch(input, opts);
-        if (res.status === 401) {
-          const token = prompt('当前控制台已启用访问令牌（tlqcn.console.token），请输入令牌：');
-          if (token && token.trim()) {
-            localStorage.setItem('consoleToken', token.trim());
-            opts.headers = Object.assign({}, opts.headers, authHeaders());
-            return originalFetch(input, opts);
+        if (res.status === 401 && !silent && !authCancelled && !authPromptActive) {
+          authPromptActive = true;
+          try {
+            const token = prompt('当前控制台已启用访问令牌（tlqcn.console.token），请输入令牌：');
+            if (token && token.trim()) {
+              localStorage.setItem('consoleToken', token.trim());
+              opts.headers = Object.assign({}, opts.headers, authHeaders());
+              return await originalFetch(input, opts);
+            }
+            localStorage.removeItem('consoleToken');
+            authCancelled = true;
+          } finally {
+            authPromptActive = false;
           }
-          localStorage.removeItem('consoleToken');
         }
         return res;
       };
@@ -1513,9 +1531,14 @@
       searchKeyword: '',
       isBusy: false,
       currentRunningKey: null,
+      currentRun: null,
       selectedCaseKeys: new Set(),
+      editedParams: {},
       pollTimer: null,
-      logTimer: null
+      logTimer: null,
+      pollInFlight: false,
+      logInFlight: false,
+      toastTimer: null
     };
 
     // DOM 元素引用
@@ -1621,10 +1644,14 @@
           const token = prompt('当前控制台已启用访问令牌（tlqcn.console.token），请输入令牌：');
           if (token && token.trim()) {
             localStorage.setItem('consoleToken', token.trim());
+            authCancelled = false;
+          } else {
+            authCancelled = true;
           }
         }
         if (!data.authRequired) {
           localStorage.removeItem('consoleToken');
+          authCancelled = false;
         }
       } catch (err) {
         // 探活失败不阻塞初始化
@@ -1635,7 +1662,11 @@
     function showToast(msg, duration = 3000) {
       el.toast.textContent = msg;
       el.toast.classList.add('show');
-      setTimeout(() => el.toast.classList.remove('show'), duration);
+      if (state.toastTimer) clearTimeout(state.toastTimer);
+      state.toastTimer = setTimeout(() => {
+        el.toast.classList.remove('show');
+        state.toastTimer = null;
+      }, duration);
     }
 
     // 加载配置
@@ -1695,11 +1726,12 @@
     }
 
     // 加载执行结果与状态
-    async function loadResults() {
+    async function loadResults(silent = false) {
       try {
+        const opts = silent ? { _silentAuth: true } : {};
         const [resResults, resStatus] = await Promise.all([
-          fetch('/api/test/results'),
-          fetch('/api/test/status')
+          fetch('/api/test/results', opts),
+          fetch('/api/test/status', opts)
         ]);
 
         if (resResults.ok) {
@@ -1710,6 +1742,7 @@
           const statusData = await resStatus.json();
           state.isBusy = statusData.isBusy;
           state.currentRunningKey = statusData.currentRunningCaseKey;
+          state.currentRun = statusData.currentRun || null;
 
           if (state.isBusy) {
             el.statRunning.textContent = '运行中: ' + (state.currentRunningKey || '执行中');
@@ -1732,12 +1765,14 @@
     function updateStatsSummary() {
       let successCount = 0;
       let failedCount = 0;
+      let skippedCount = 0;
       let runningCount = 0;
       const totalCases = state.cases.length;
 
       Object.values(state.results).forEach(r => {
         if (r.status === 'SUCCESS') successCount++;
         else if (r.status === 'FAILED') failedCount++;
+        else if (r.status === 'SKIPPED') skippedCount++;
         else if (r.status === 'RUNNING') runningCount++;
       });
 
@@ -1746,6 +1781,8 @@
 
       const failedBadge = document.getElementById('failedFilterBadge');
       if (failedBadge) failedBadge.textContent = failedCount;
+      const skippedBadge = document.getElementById('skippedFilterBadge');
+      if (skippedBadge) skippedBadge.textContent = skippedCount;
 
       const btnRerun = document.getElementById('btnRerunFailed');
       const failedBtnBadge = document.getElementById('failedBtnBadge');
@@ -1758,7 +1795,7 @@
         }
       }
 
-      // 实时执行横幅刷新
+      // 实时执行横幅刷新（优先按当前批次 currentRun.caseKeys 计算进度，不再固定除以全量用例数）
       const banner = document.getElementById('liveExecBanner');
       if (banner) {
         if (state.isBusy) {
@@ -1767,10 +1804,30 @@
           const title = runningCase ? `[${runningCase.pocSection || runningCase.category}] ${runningCase.name}` : (state.currentRunningKey || '准备执行中...');
           const titleEl = document.getElementById('liveExecTitle');
           if (titleEl) titleEl.textContent = `正在执行: ${title}`;
-          const done = successCount + failedCount;
+
+          let runTotal = totalCases;
+          let runSuccess = successCount;
+          let runFailed = failedCount;
+          let runSkipped = skippedCount;
+          if (state.currentRun && Array.isArray(state.currentRun.caseKeys) && state.currentRun.caseKeys.length > 0) {
+            const runId = state.currentRun.runId;
+            runTotal = state.currentRun.caseKeys.length;
+            runSuccess = 0;
+            runFailed = 0;
+            runSkipped = 0;
+            state.currentRun.caseKeys.forEach(k => {
+              const r = state.results[k];
+              if (r && (!runId || r.runId === runId)) {
+                if (r.status === 'SUCCESS') runSuccess++;
+                else if (r.status === 'FAILED') runFailed++;
+                else if (r.status === 'SKIPPED') runSkipped++;
+              }
+            });
+          }
+          const done = runSuccess + runFailed + runSkipped;
           const statsEl = document.getElementById('liveExecStats');
-          if (statsEl) statsEl.textContent = `已完成: ${done}/${totalCases} 项 (通过 ${successCount}, 失败 ${failedCount})`;
-          const percent = totalCases > 0 ? Math.min(100, Math.round((done / totalCases) * 100)) : 0;
+          if (statsEl) statsEl.textContent = `已完成: ${done}/${runTotal} 项 (通过 ${runSuccess}, 失败 ${runFailed}${runSkipped > 0 ? ', 跳过 ' + runSkipped : ''})`;
+          const percent = runTotal > 0 ? Math.min(100, Math.round((done / runTotal) * 100)) : 0;
           const fillEl = document.getElementById('liveProgressFill');
           if (fillEl) fillEl.style.width = Math.max(8, percent) + '%';
         } else {
@@ -1796,8 +1853,8 @@
           items = [
             { label: '服务连接 (Service URL)', value: c.client?.serviceUrl || '未配置' },
             { label: '管理服务 (HTTP Admin)', value: c.client?.serviceHttpUrl || '未配置' },
-            { label: '默认主题 (Topic)', value: c.functionTestConfig?.topic || 'function_test1' },
-            { label: '默认消费组', value: c.functionTestConfig?.consumerGroup || 'cg_function' }
+            { label: '默认主题 (Topic)', value: c.functionTestConfig?.topic || '未配置' },
+            { label: '默认消息数/分区数', value: `${c.functionTestConfig?.msgNum ?? 10} 条 / ${c.functionTestConfig?.topicPartitionNum ?? 3} 分区` }
           ];
           break;
 
@@ -1928,6 +1985,7 @@
         let matchStatus = true;
         if (state.statusFilter === 'SUCCESS') matchStatus = (status === 'SUCCESS');
         else if (state.statusFilter === 'FAILED') matchStatus = (status === 'FAILED');
+        else if (state.statusFilter === 'SKIPPED') matchStatus = (status === 'SKIPPED');
         else if (state.statusFilter === 'RUNNING') matchStatus = (status === 'RUNNING');
         else if (state.statusFilter === 'IDLE') matchStatus = (status === 'IDLE');
 
@@ -1938,7 +1996,7 @@
         el.caseGrid.innerHTML = `
           <div style="grid-column: 1/-1; text-align:center; padding: 60px 20px; color: #64748b;">
             <p style="font-size: 1.1rem; margin-bottom: 8px;">未找到匹配的测试用例</p>
-            <p style="font-size: 0.85rem;">当前分类: ${state.currentTab} | 状态筛选: ${state.statusFilter} | 关键词: "${escapeHtml(keyword || '无')}"</p>
+            <p style="font-size: 0.85rem;">当前分类: ${escapeHtml(state.currentTab)} | 状态筛选: ${escapeHtml(state.statusFilter)} | 关键词: "${escapeHtml(keyword || '无')}"</p>
             <button class="btn-secondary" onclick="resetFilters()" style="margin-top:12px; padding:6px 14px; font-size:0.8125rem;">重置筛选条件</button>
           </div>
         `;
@@ -1951,6 +2009,7 @@
         const isRunning = state.isBusy && state.currentRunningKey === c.caseKey;
         const status = isRunning ? 'RUNNING' : (result.status || 'IDLE');
         const isChecked = state.selectedCaseKeys.has(c.caseKey) ? 'checked' : '';
+        const safeKey = escapeHtml(c.caseKey);
 
         let statusBadgeClass = 'status-idle';
         let statusText = '未执行';
@@ -1974,8 +2033,9 @@
           cardBorderClass = 'skipped-card';
         }
 
-        // 渲染参数输入框
+        // 渲染参数输入框（优先回填用户在 state.editedParams 中的临时编辑，防切页签/筛选丢失）
         const params = c.params || {};
+        const edited = state.editedParams[c.caseKey] || {};
         const paramKeys = Object.keys(params);
         let paramsHtml = '';
         if (paramKeys.length > 0) {
@@ -1985,10 +2045,11 @@
             const labelText = PARAM_LABELS[k] || k;
             const isWide = k === 'sqlExpr' || k === 'delays' || k === 'publicKeyPath' || k === 'privateKeyPath' || k === 'serviceUrl';
             const placeholder = k === 's2cRtThresholdMs' ? '默认不校验(可填如15.0)' : `参数Key: ${k}`;
+            const val = Object.prototype.hasOwnProperty.call(edited, k) ? edited[k] : (params[k] ?? '');
             return `
                 <div class="param-group ${isWide ? 'full-width' : ''}">
-                  <label title="参数键: ${k}">${labelText} <span style="opacity:0.6;font-size:0.65rem;">(${k})</span></label>
-                  <input type="text" data-case="${c.caseKey}" data-param="${k}" value="${params[k] ?? ''}" placeholder="${placeholder}" title="参数Key: ${k}">
+                  <label title="参数键: ${escapeHtml(k)}">${escapeHtml(labelText)} <span style="opacity:0.6;font-size:0.65rem;">(${escapeHtml(k)})</span></label>
+                  <input type="text" data-case="${safeKey}" data-param="${escapeHtml(k)}" value="${escapeHtml(val)}" placeholder="${escapeHtml(placeholder)}" title="参数Key: ${escapeHtml(k)}">
                 </div>
               `;
           }).join('')}
@@ -2011,32 +2072,32 @@
         }
 
         return `
-          <div class="case-card ${cardBorderClass}" id="card-${c.caseKey}">
+          <div class="case-card ${cardBorderClass}" id="card-${safeKey}">
             <div class="case-header">
               <div style="display:flex; align-items:flex-start; gap:8px;">
-                <input type="checkbox" class="case-select-check" data-case="${c.caseKey}" ${isChecked} style="margin-top:4px; cursor:pointer;">
+                <input type="checkbox" class="case-select-check" data-case="${safeKey}" ${isChecked} style="margin-top:4px; cursor:pointer;">
                 <div class="case-title-area">
-                  <span class="case-tag">${c.pocSection || 'POC'}</span>
-                  <span class="case-name">${c.name}</span>
-                  <span class="case-key">${c.caseKey}</span>
+                  <span class="case-tag">${escapeHtml(c.pocSection || 'POC')}</span>
+                  <span class="case-name">${escapeHtml(c.name)}</span>
+                  <span class="case-key">${safeKey}</span>
                 </div>
               </div>
               <span class="status-badge ${statusBadgeClass}">${statusText}</span>
             </div>
 
-            <div class="case-desc">${c.description || ''}</div>
+            <div class="case-desc">${escapeHtml(c.description || '')}</div>
 
             ${paramsHtml}
             ${resultHtml}
 
             <div class="case-footer">
               <label class="switch-label">
-                <input type="checkbox" onchange="toggleCaseSwitch('${c.caseKey}', this.checked)" ${c.enabled ? 'checked' : ''}>
+                <input type="checkbox" onchange="toggleCaseSwitch('${safeKey}', this.checked, this)" ${c.enabled ? 'checked' : ''}>
                 <span>开机自启开启</span>
               </label>
               <div style="display:flex; gap:6px;">
                 <button class="btn-primary btn-run-case" style="padding:6px 12px; font-size:0.8125rem;" 
-                  onclick="runCase('${c.caseKey}')" ${isRunning ? 'disabled' : ''}>
+                  onclick="runCase('${safeKey}')" ${state.isBusy ? 'disabled' : ''}>
                   <span>${isRunning ? '⏳ 执行中' : '⚡ 运行'}</span>
                 </button>
               </div>
@@ -2078,11 +2139,11 @@
           <div class="config-form-grid">
             <div class="form-item">
               <label>Service URL (协议地址，用于生产/消费连接)</label>
-              <input type="text" id="cfg-client-serviceUrl" value="${client.serviceUrl || ''}" placeholder="tlqcn://10.10.22.133:27294">
+              <input type="text" id="cfg-client-serviceUrl" value="${escapeHtml(client.serviceUrl || '')}" placeholder="tlqcn://10.10.22.133:27294">
             </div>
             <div class="form-item">
               <label>Service HTTP URL (HTTP管理地址，用于Topic创建与清理)</label>
-              <input type="text" id="cfg-client-serviceHttpUrl" value="${client.serviceHttpUrl || ''}" placeholder="http://10.10.22.133:22817">
+              <input type="text" id="cfg-client-serviceHttpUrl" value="${escapeHtml(client.serviceHttpUrl || '')}" placeholder="http://10.10.22.133:22817">
             </div>
           </div>
         </div>
@@ -2092,19 +2153,19 @@
           <div class="config-form-grid">
             <div class="form-item">
               <label>Primary URL (主集群服务连接地址)</label>
-              <input type="text" id="cfg-client-primaryUrl" value="${failover.primaryUrl || ''}">
+              <input type="text" id="cfg-client-primaryUrl" value="${escapeHtml(failover.primaryUrl || '')}">
             </div>
             <div class="form-item">
               <label>Primary HTTP URL (主集群管理服务地址)</label>
-              <input type="text" id="cfg-client-primaryHttpUrl" value="${failover.primaryHttpUrl || ''}">
+              <input type="text" id="cfg-client-primaryHttpUrl" value="${escapeHtml(failover.primaryHttpUrl || '')}">
             </div>
             <div class="form-item">
               <label>Secondary URL (备集群服务连接地址)</label>
-              <input type="text" id="cfg-client-secondaryUrl" value="${failover.secondaryUrl || ''}">
+              <input type="text" id="cfg-client-secondaryUrl" value="${escapeHtml(failover.secondaryUrl || '')}">
             </div>
             <div class="form-item">
               <label>Secondary HTTP URL (备集群管理服务地址)</label>
-              <input type="text" id="cfg-client-secondaryHttpUrl" value="${failover.secondaryHttpUrl || ''}">
+              <input type="text" id="cfg-client-secondaryHttpUrl" value="${escapeHtml(failover.secondaryHttpUrl || '')}">
             </div>
           </div>
         </div>
@@ -2114,19 +2175,19 @@
           <div class="config-form-grid">
             <div class="form-item">
               <label>默认 Topic</label>
-              <input type="text" id="cfg-func-topic" value="${func.topic || ''}">
+              <input type="text" id="cfg-func-topic" value="${escapeHtml(func.topic || '')}">
             </div>
             <div class="form-item">
               <label>默认消息数量 (msgNum)</label>
-              <input type="number" id="cfg-func-msgNum" value="${func.msgNum ?? 500}">
+              <input type="number" id="cfg-func-msgNum" value="${escapeHtml(func.msgNum ?? 500)}">
             </div>
             <div class="form-item">
               <label>Topic 分区数 (topicPartitionNum)</label>
-              <input type="number" id="cfg-func-partitionNum" value="${func.topicPartitionNum ?? 3}">
+              <input type="number" id="cfg-func-partitionNum" value="${escapeHtml(func.topicPartitionNum ?? 3)}">
             </div>
             <div class="form-item">
               <label>消费者并发数 (consumerNum)</label>
-              <input type="number" id="cfg-func-consumerNum" value="${func.consumerNum ?? 1}">
+              <input type="number" id="cfg-func-consumerNum" value="${escapeHtml(func.consumerNum ?? 1)}">
             </div>
           </div>
         </div>
@@ -2136,39 +2197,39 @@
           <div class="config-form-grid">
             <div class="form-item">
               <label>RocketMQ NameServer (Rot)</label>
-              <input type="text" id="cfg-rot-url" value="${rot.url || ''}">
+              <input type="text" id="cfg-rot-url" value="${escapeHtml(rot.url || '')}">
             </div>
             <div class="form-item">
               <label>RabbitMQ Broker URL (Aot)</label>
-              <input type="text" id="cfg-aot-url" value="${aot.url || ''}">
+              <input type="text" id="cfg-aot-url" value="${escapeHtml(aot.url || '')}">
             </div>
             <div class="form-item">
               <label>RabbitMQ VirtualHost (Aot 虚拟主机)</label>
-              <input type="text" id="cfg-aot-virtualHost" value="${aot.virtualHost || '/'}" placeholder="例如: / 或 vhost1">
+              <input type="text" id="cfg-aot-virtualHost" value="${escapeHtml(aot.virtualHost || '/')}" placeholder="例如: / 或 vhost1">
             </div>
             <div class="form-item">
               <label>RabbitMQ Username (Aot 认证账号)</label>
-              <input type="text" id="cfg-aot-username" value="${aot.username || 'guest'}" placeholder="例如: guest">
+              <input type="text" id="cfg-aot-username" value="${escapeHtml(aot.username || 'guest')}" placeholder="例如: guest">
             </div>
             <div class="form-item">
               <label>RabbitMQ Password (Aot 认证密码)</label>
-              <input type="text" id="cfg-aot-password" value="${aot.password || 'guest'}" placeholder="例如: guest">
+              <input type="password" id="cfg-aot-password" value="" placeholder="${aot.passwordConfigured ? '已配置（留空保持不变）' : '留空保持不变，输入新密码可修改'}" autocomplete="new-password">
             </div>
             <div class="form-item">
               <label>Kafka Bootstrap Servers (Kot)</label>
-              <input type="text" id="cfg-kot-url" value="${kot.url || ''}">
+              <input type="text" id="cfg-kot-url" value="${escapeHtml(kot.url || '')}">
             </div>
             <div class="form-item">
               <label>MQTT Broker URL (Mot)</label>
-              <input type="text" id="cfg-mot-url" value="${mot.url || ''}">
+              <input type="text" id="cfg-mot-url" value="${escapeHtml(mot.url || '')}">
             </div>
             <div class="form-item">
               <label>JMS Broker Service URL (Jms)</label>
-              <input type="text" id="cfg-jms-brokerUrl" value="${jms.brokerServiceUrl || ''}">
+              <input type="text" id="cfg-jms-brokerUrl" value="${escapeHtml(jms.brokerServiceUrl || '')}">
             </div>
             <div class="form-item">
               <label>JMS Web Service URL (Jms 管理地址)</label>
-              <input type="text" id="cfg-jms-webUrl" value="${jms.webServiceUrl || ''}">
+              <input type="text" id="cfg-jms-webUrl" value="${escapeHtml(jms.webServiceUrl || '')}">
             </div>
           </div>
         </div>
@@ -2178,19 +2239,19 @@
           <div class="config-form-grid">
             <div class="form-item">
               <label>压测 Topic</label>
-              <input type="text" id="cfg-perf-topic" value="${perf.topic || ''}">
+              <input type="text" id="cfg-perf-topic" value="${escapeHtml(perf.topic || '')}">
             </div>
             <div class="form-item">
               <label>单用例执行时长 (ms)</label>
-              <input type="number" id="cfg-perf-duration" value="${perf.testTimePerCase ?? 600000}">
+              <input type="number" id="cfg-perf-duration" value="${escapeHtml(perf.testTimePerCase ?? 600000)}">
             </div>
             <div class="form-item">
               <label>指标日志采样间隔 (ms)</label>
-              <input type="number" id="cfg-perf-logInterval" value="${perf.logInterval ?? 10000}">
+              <input type="number" id="cfg-perf-logInterval" value="${escapeHtml(perf.logInterval ?? 10000)}">
             </div>
             <div class="form-item">
               <label>S2C 端到端时延达标阈值 (ms, 留空或0表示不作时延判定)</label>
-              <input type="number" step="0.1" id="cfg-perf-s2cThreshold" placeholder="默认不校验(可配置如15.0)" value="${(perf.s2cRtThresholdMs && perf.s2cRtThresholdMs > 0) ? perf.s2cRtThresholdMs : ''}">
+              <input type="number" step="0.1" id="cfg-perf-s2cThreshold" placeholder="默认不校验(可配置如15.0)" value="${(perf.s2cRtThresholdMs && perf.s2cRtThresholdMs > 0) ? escapeHtml(perf.s2cRtThresholdMs) : ''}">
             </div>
           </div>
         </div>
@@ -2244,7 +2305,14 @@
         const elAotUser = document.getElementById('cfg-aot-username');
         if (elAotUser) state.config.aotTestConfig.username = elAotUser.value.trim();
         const elAotPass = document.getElementById('cfg-aot-password');
-        if (elAotPass) state.config.aotTestConfig.password = elAotPass.value.trim();
+        if (elAotPass) {
+          const newPass = elAotPass.value.trim();
+          if (newPass) {
+            state.config.aotTestConfig.password = newPass;
+          } else {
+            delete state.config.aotTestConfig.password;
+          }
+        }
 
         if (!state.config.kotTestConfig) state.config.kotTestConfig = {};
         state.config.kotTestConfig.url = document.getElementById('cfg-kot-url').value.trim();
@@ -2289,7 +2357,7 @@
     }
 
     // 单个用例开关切换
-    async function toggleCaseSwitch(caseKey, enabled) {
+    async function toggleCaseSwitch(caseKey, enabled, checkboxEl) {
       try {
         const res = await fetch('/api/config/case-switch', {
           method: 'POST',
@@ -2300,8 +2368,13 @@
           const c = state.cases.find(x => x.caseKey === caseKey);
           if (c) c.enabled = enabled;
           showToast(`用例 [${caseKey}] 开关已更新为: ${enabled ? '开启' : '关闭'}`);
+        } else {
+          if (checkboxEl) checkboxEl.checked = !enabled;
+          const errData = await res.json().catch(() => ({}));
+          showToast('更新开关失败: ' + (errData.message || 'HTTP ' + res.status));
         }
       } catch (err) {
+        if (checkboxEl) checkboxEl.checked = !enabled;
         showToast('更新开关失败: ' + err.message);
       }
     }
@@ -2322,8 +2395,8 @@
         switchLogTab('function');
       }
 
-      // 提取输入框中的临时参数
-      const overrideParams = {};
+      // 提取临时参数（合并 state.editedParams 与当前 DOM 输入，支持跨页签）
+      const overrideParams = Object.assign({}, state.editedParams[caseKey] || {});
       const inputs = document.querySelectorAll(`input[data-case="${caseKey}"][data-param]`);
       inputs.forEach(input => {
         const paramKey = input.getAttribute('data-param');
@@ -2345,8 +2418,8 @@
           expandLogDrawer();
           loadResults();
         } else {
-          const errData = await res.json();
-          showToast('启动失败: ' + (errData.message || '未知错误'));
+          const errData = await res.json().catch(() => ({}));
+          showToast('启动失败: ' + (errData.message || 'HTTP ' + res.status));
         }
       } catch (err) {
         showToast('请求异常: ' + err.message);
@@ -2367,17 +2440,17 @@
 
       const caseKeys = Array.from(state.selectedCaseKeys);
 
-      // 提取界面上的输入参数
+      // 提取界面上的输入参数（跨页签保留 state.editedParams + 当前页 DOM 值）
       const caseOverrides = {};
       caseKeys.forEach(key => {
+        const merged = Object.assign({}, state.editedParams[key] || {});
         const inputs = document.querySelectorAll(`input[data-case="${key}"][data-param]`);
-        if (inputs.length > 0) {
-          const params = {};
-          inputs.forEach(input => {
-            const pKey = input.getAttribute('data-param');
-            params[pKey] = input.value;
-          });
-          caseOverrides[key] = params;
+        inputs.forEach(input => {
+          const pKey = input.getAttribute('data-param');
+          if (pKey) merged[pKey] = input.value;
+        });
+        if (Object.keys(merged).length > 0) {
+          caseOverrides[key] = merged;
         }
       });
 
@@ -2420,8 +2493,8 @@
           await loadResults();
           updateCardsStatusInPlace();
         } else {
-          const errData = await res.json();
-          showToast('启动失败: ' + (errData.message || '未知错误'));
+          const errData = await res.json().catch(() => ({}));
+          showToast('启动失败: ' + (errData.message || 'HTTP ' + res.status));
         }
       } catch (err) {
         showToast('启动异常: ' + err.message);
@@ -2432,8 +2505,8 @@
     async function stopTest() {
       try {
         const res = await fetch('/api/test/stop', { method: 'POST' });
-        const data = await res.json();
-        showToast(data.message || '已发送停止指令');
+        const data = await res.json().catch(() => ({}));
+        showToast(data.message || (res.ok ? '已发送停止指令' : '终止失败: HTTP ' + res.status));
         await loadResults();
         updateCardsStatusInPlace();
       } catch (err) {
@@ -2445,7 +2518,12 @@
     async function clearResults() {
       if (!confirm('确定要清空结果看板吗？')) return;
       try {
-        await fetch('/api/test/clear', { method: 'POST' });
+        const res = await fetch('/api/test/clear', { method: 'POST' });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          showToast('清空失败: ' + (errData.message || 'HTTP ' + res.status));
+          return;
+        }
         state.results = {};
         updateCardsStatusInPlace();
         updateStatsSummary();
@@ -2455,9 +2533,16 @@
       }
     }
 
+    function getVisibleCaseCheckboxes() {
+      return Array.from(document.querySelectorAll('.case-select-check')).filter(cb => {
+        const card = cb.closest('.case-card');
+        return !card || card.style.display !== 'none';
+      });
+    }
+
     // 更新选择状态及工具栏状态
     function updateSelectionUI() {
-      const visibleCheckboxes = document.querySelectorAll('.case-select-check');
+      const visibleCheckboxes = getVisibleCaseCheckboxes();
       const totalVisible = visibleCheckboxes.length;
       let checkedVisible = 0;
       visibleCheckboxes.forEach(cb => {
@@ -2502,6 +2587,7 @@
           let visible = true;
           if (state.statusFilter === 'SUCCESS') visible = (status === 'SUCCESS');
           else if (state.statusFilter === 'FAILED') visible = (status === 'FAILED');
+          else if (state.statusFilter === 'SKIPPED') visible = (status === 'SKIPPED');
           else if (state.statusFilter === 'RUNNING') visible = (status === 'RUNNING');
           else if (state.statusFilter === 'IDLE') visible = (status === 'IDLE');
           card.style.display = visible ? 'flex' : 'none';
@@ -2567,32 +2653,45 @@
         }
       });
 
-      // 同步顶部工具栏的批量执行按钮状态
-      if (el.btnRunSelected) {
-        el.btnRunSelected.disabled = (state.selectedCaseKeys.size === 0 || state.isBusy);
-      }
+      // 同步顶部工具栏选择计数与批量执行按钮状态
+      updateSelectionUI();
     }
 
-    // 轮询机制（每 1.5 秒更新一次结果和状态）
+    // 轮询机制（每 1.5 秒更新一次结果和状态，防重叠请求与后台页签空转）
     function startPolling() {
+      if (state.pollTimer) clearInterval(state.pollTimer);
+      if (state.logTimer) clearInterval(state.logTimer);
+
       state.pollTimer = setInterval(async () => {
-        await loadResults();
-        // 原位增量刷新卡片状态，绝不重新渲染整个网格
-        updateCardsStatusInPlace();
+        if (state.pollInFlight || document.visibilityState === 'hidden') return;
+        state.pollInFlight = true;
+        try {
+          await loadResults(true);
+          // 原位增量刷新卡片状态，绝不重新渲染整个网格
+          updateCardsStatusInPlace();
+        } finally {
+          state.pollInFlight = false;
+        }
       }, 1500);
 
       // 日志定时刷新
-      state.logTimer = setInterval(() => {
+      state.logTimer = setInterval(async () => {
+        if (state.logInFlight || document.visibilityState === 'hidden') return;
         if (!el.logDrawer.classList.contains('collapsed')) {
-          fetchLogs();
+          state.logInFlight = true;
+          try {
+            await fetchLogs(true);
+          } finally {
+            state.logInFlight = false;
+          }
         }
       }, 2000);
     }
 
     // 拉取实时日志
-    async function fetchLogs() {
+    async function fetchLogs(silent = false) {
       try {
-        const res = await fetch(`/api/logs/tail?type=${state.activeLogType}&lines=120`);
+        const res = await fetch(`/api/logs/tail?type=${state.activeLogType}&lines=120`, silent ? { _silentAuth: true } : {});
         if (res.ok) {
           const data = await res.json();
           const lines = data.lines || [];
@@ -2615,7 +2714,13 @@
     }
 
     function escapeHtml(str) {
-      return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      if (str === null || str === undefined) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
     }
 
     function expandLogDrawer() {
@@ -2677,10 +2782,10 @@
       renderCaseGrid();
     });
 
-    el.btnRefresh.addEventListener('click', () => {
-      loadConfig();
-      loadCases();
-      loadResults();
+    el.btnRefresh.addEventListener('click', async () => {
+      authCancelled = false;
+      await Promise.all([loadConfig(), loadCases(), loadResults()]);
+      render();
       fetchLogs();
       showToast('数据已刷新');
     });
@@ -2819,7 +2924,7 @@
     document.getElementById('btnExportHtml')?.addEventListener('click', () => exportReport('html'));
 
     el.masterCheck.addEventListener('change', () => {
-      const visibleCheckboxes = document.querySelectorAll('.case-select-check');
+      const visibleCheckboxes = getVisibleCaseCheckboxes();
       const isChecked = el.masterCheck.checked;
       visibleCheckboxes.forEach(cb => {
         cb.checked = isChecked;
@@ -2834,7 +2939,7 @@
     });
 
     el.btnSelectAll.addEventListener('click', () => {
-      const visibleCheckboxes = document.querySelectorAll('.case-select-check');
+      const visibleCheckboxes = getVisibleCaseCheckboxes();
       visibleCheckboxes.forEach(cb => {
         cb.checked = true;
         const caseKey = cb.getAttribute('data-case');
@@ -2851,7 +2956,7 @@
       showToast('已取消全部勾选项');
     });
 
-    // 单个用例勾选框事件委托
+    // 单个用例勾选框事件委托 + 参数输入持久化至 state.editedParams（跨页签/搜索不丢失）
     el.caseGrid.addEventListener('change', (e) => {
       if (e.target.classList.contains('case-select-check')) {
         const caseKey = e.target.getAttribute('data-case');
@@ -2864,16 +2969,31 @@
       }
     });
 
+    el.caseGrid.addEventListener('input', (e) => {
+      const target = e.target;
+      if (target && target.tagName === 'INPUT' && target.hasAttribute('data-case') && target.hasAttribute('data-param')) {
+        const caseKey = target.getAttribute('data-case');
+        const paramKey = target.getAttribute('data-param');
+        if (!state.editedParams[caseKey]) state.editedParams[caseKey] = {};
+        state.editedParams[caseKey][paramKey] = target.value;
+      }
+    });
+
     el.btnToggleLog.addEventListener('click', toggleLogDrawer);
     el.logHeader.addEventListener('click', toggleLogDrawer);
 
     el.btnClearLog.addEventListener('click', async () => {
       try {
-        await fetch(`/api/logs/clear?type=${state.activeLogType}`, { method: 'POST' });
+        const res = await fetch(`/api/logs/clear?type=${state.activeLogType}`, { method: 'POST' });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          showToast('清空失败: ' + (errData.message || 'HTTP ' + res.status));
+          return;
+        }
         el.logBody.innerHTML = '<div class="log-line">[日志已清空]</div>';
         showToast('日志已清空');
       } catch (err) {
-        showToast('清空异常');
+        showToast('清空异常: ' + err.message);
       }
     });
 
@@ -2890,14 +3010,36 @@
       });
     });
 
-    el.btnDownloadLog.addEventListener('click', () => {
-      window.open(`/api/logs/download?type=${state.activeLogType}`, '_blank');
+    // 通过 fetch 携带 X-Console-Token 鉴权头以 Blob 方式下载日志，避免鉴权开启时 window.open 401
+    el.btnDownloadLog.addEventListener('click', async () => {
+      try {
+        const res = await fetch(`/api/logs/download?type=${encodeURIComponent(state.activeLogType)}`);
+        if (!res.ok) {
+          showToast('下载日志失败: HTTP ' + res.status);
+          return;
+        }
+        const blob = await res.blob();
+        const dispo = res.headers.get('Content-Disposition') || '';
+        const match = dispo.match(/filename="?([^";]+)"?/i);
+        const fileName = match ? match[1] : `${state.activeLogType}.log`;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      } catch (err) {
+        showToast('下载日志异常: ' + err.message);
+      }
     });
 
     // ==========================================
     // 多协议网络端口连通性预检功能
     // ==========================================
     let connReportData = null;
+    let connSortedItems = [];
 
     function openConnectivityModal(focusProtocol) {
       const modal = document.getElementById('connectivityModal');
@@ -2972,7 +3114,7 @@
         return;
       }
 
-      const protoMap = { 'FUNCTION': 'TLQ-CN', 'ROT': 'RocketMQ', 'AOT': 'AMQP', 'KOT': 'Kafka', 'MOT': 'MQTT', 'JMS': 'JMS' };
+      const protoMap = { 'FUNCTION': 'TLQ-CN', 'PERF': 'TLQ-CN', 'ROT': 'RocketMQ', 'AOT': 'AMQP', 'KOT': 'Kafka', 'MOT': 'MQTT', 'JMS': 'JMS' };
       const targetProto = protoMap[focusProtocol] || focusProtocol;
 
       let sortedItems = [...items];
@@ -2983,6 +3125,7 @@
           return 0;
         });
       }
+      connSortedItems = sortedItems;
 
       const rowsHtml = sortedItems.map((item, idx) => {
         const isNotConfigured = !item.host || item.host === '未配置' || item.port <= 0;
@@ -3029,7 +3172,7 @@
             <td>
               ${(!isNotConfigured && item.host) ? `
                 <button class="btn-secondary" style="padding: 3px 8px; font-size: 0.75rem;"
-                  onclick="probeSingleRow(${idx}, '${escapeHtml(item.host)}', ${item.port}, '${escapeHtml(item.rawUrl || '')}', '${escapeHtml(item.protocol)}')">
+                  onclick="probeSingleRow(${idx})">
                   重测
                 </button>
               ` : '<span style="color:#cbd5e1;">-</span>'}
@@ -3058,7 +3201,37 @@
       `;
     }
 
-    async function probeSingleRow(idx, host, port, rawUrl, protocol) {
+    function refreshConnHeaderStats() {
+      let up = 0, down = 0;
+      connSortedItems.forEach(item => {
+        const isNotConfigured = !item.host || item.host === '未配置' || item.port <= 0;
+        if (!isNotConfigured) {
+          if (item.reachable) up++;
+          else down++;
+        }
+      });
+      document.getElementById('connUpCount').textContent = up;
+      document.getElementById('connDownCount').textContent = down;
+      const badge = document.getElementById('connHeaderBadge');
+      if (badge) {
+        if (down === 0 && up > 0) {
+          badge.textContent = `全部就绪 (${up}/${connSortedItems.length})`;
+          badge.style.color = '#008e5f';
+          badge.style.borderColor = 'rgba(0, 168, 112, 0.4)';
+          badge.style.background = '#ecfdf5';
+        } else {
+          badge.textContent = `${down} 个端口异常`;
+          badge.style.color = '#dc2626';
+          badge.style.borderColor = 'rgba(220, 38, 38, 0.4)';
+          badge.style.background = '#fef2f2';
+        }
+      }
+    }
+
+    async function probeSingleRow(idx) {
+      const target = connSortedItems[idx];
+      if (!target) return;
+      const { host, port, rawUrl, protocol } = target;
       const statusEl = document.getElementById(`conn-status-${idx}`);
       const latencyEl = document.getElementById(`conn-latency-${idx}`);
       const diagEl = document.getElementById(`conn-diag-${idx}`);
@@ -3070,10 +3243,13 @@
         const res = await fetch('/api/connectivity/probe', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ host, port, url: rawUrl })
+          body: JSON.stringify({ host, port, url: rawUrl || '' })
         });
         if (res.ok) {
           const item = await res.json();
+          target.reachable = item.reachable;
+          target.latencyMs = item.latencyMs;
+          target.error = item.error;
           if (item.reachable) {
             statusEl.innerHTML = '<span class="conn-status-tag status-up">🟢 正常 (UP)</span>';
             const costColor = item.latencyMs < 10 ? '#059669' : (item.latencyMs < 50 ? '#2563eb' : '#d97706');
@@ -3086,6 +3262,10 @@
             diagEl.innerHTML = `<span style="color:#dc2626;">${escapeHtml(item.error || '连接失败')}</span>`;
             showToast(`[${protocol}] ${item.host}:${item.port} 探测失败`);
           }
+          refreshConnHeaderStats();
+        } else {
+          if (statusEl) statusEl.innerHTML = '<span class="conn-status-tag status-down">🔴 失败</span>';
+          if (diagEl) diagEl.innerHTML = `<span style="color:#dc2626;">HTTP ${res.status}</span>`;
         }
       } catch (err) {
         if (statusEl) statusEl.innerHTML = '<span class="conn-status-tag status-down">🔴 异常</span>';
@@ -3107,32 +3287,34 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ url: val })
         });
-        if (res.ok) {
-          const item = await res.json();
-          if (item.reachable) {
-            showToast(`✅ [连通正常] ${item.host}:${item.port} 耗时: ${item.latencyMs}ms`);
-          } else {
-            showToast(`❌ [连接失败] ${item.host}:${item.port} - ${item.error || '不可达'}`);
-          }
-          const tbody = document.querySelector('.conn-table tbody');
-          if (tbody) {
-            const statusTag = item.reachable
-              ? '<span class="conn-status-tag status-up">🟢 正常 (UP)</span>'
-              : '<span class="conn-status-tag status-down">🔴 不可达</span>';
-            const latencyColor = item.latencyMs < 10 ? '#059669' : (item.latencyMs < 50 ? '#2563eb' : '#d97706');
-            const newRow = document.createElement('tr');
-            newRow.style.backgroundColor = '#fefce8';
-            newRow.innerHTML = `
-              <td><span class="proto-badge proto-CUSTOM">CUSTOM</span></td>
-              <td><div style="font-weight:600;color:var(--color-brand-dark);">自定义探测</div></td>
-              <td><span style="font-family:monospace;font-size:0.84rem;">${escapeHtml(item.host + ':' + item.port)}</span></td>
-              <td>${statusTag}</td>
-              <td><span style="color:${latencyColor};font-weight:600;">${item.reachable ? item.latencyMs + ' ms' : '--'}</span></td>
-              <td>${item.reachable ? '<span style="color:#059669;">TCP 握手成功</span>' : `<span style="color:#dc2626;">${escapeHtml(item.error || '')}</span>`}</td>
-              <td>-</td>
-            `;
-            tbody.insertBefore(newRow, tbody.firstChild);
-          }
+        if (!res.ok) {
+          showToast('探测失败: HTTP ' + res.status);
+          return;
+        }
+        const item = await res.json();
+        if (item.reachable) {
+          showToast(`✅ [连通正常] ${item.host}:${item.port} 耗时: ${item.latencyMs}ms`);
+        } else {
+          showToast(`❌ [连接失败] ${item.host}:${item.port} - ${item.error || '不可达'}`);
+        }
+        const tbody = document.querySelector('.conn-table tbody');
+        if (tbody) {
+          const statusTag = item.reachable
+            ? '<span class="conn-status-tag status-up">🟢 正常 (UP)</span>'
+            : '<span class="conn-status-tag status-down">🔴 不可达</span>';
+          const latencyColor = item.latencyMs < 10 ? '#059669' : (item.latencyMs < 50 ? '#2563eb' : '#d97706');
+          const newRow = document.createElement('tr');
+          newRow.style.backgroundColor = '#fefce8';
+          newRow.innerHTML = `
+            <td><span class="proto-badge proto-CUSTOM">CUSTOM</span></td>
+            <td><div style="font-weight:600;color:var(--color-brand-dark);">自定义探测</div></td>
+            <td><span style="font-family:monospace;font-size:0.84rem;">${escapeHtml((item.host || val) + (item.port > 0 ? ':' + item.port : ''))}</span></td>
+            <td>${statusTag}</td>
+            <td><span style="color:${latencyColor};font-weight:600;">${item.reachable ? item.latencyMs + ' ms' : '--'}</span></td>
+            <td>${item.reachable ? '<span style="color:#059669;">TCP 握手成功</span>' : `<span style="color:#dc2626;">${escapeHtml(item.error || '')}</span>`}</td>
+            <td>-</td>
+          `;
+          tbody.insertBefore(newRow, tbody.firstChild);
         }
       } catch (err) {
         showToast('探测异常: ' + err.message);

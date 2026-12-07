@@ -55,8 +55,14 @@ public class TestRunnerService {
     private volatile String currentRunningCaseKey = null;
     /** 用户主动停止标记：用于把中断产生的异常统一落账为"用户手动终止执行" */
     private volatile boolean stopRequested = false;
-    /** 当前调度令牌：用于收尾时判断是否仍是当前调度 */
-    private volatile Object currentRunToken = null;
+    /** 当前调度句柄：每个批次/单用例独占实例，确保停止与收尾原子隔离 */
+    private volatile RunHandle currentRunToken = null;
+    /** 调度状态机锁：保护 start/stop/finish/destroy 间的线程池与状态切换 */
+    private final Object runLock = new Object();
+
+    private static final class RunHandle {
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+    }
 
     @Autowired
     public TestRunnerService(TlqcnProperties tlqcnProperties,
@@ -125,27 +131,44 @@ public class TestRunnerService {
         }
 
         CompletableFuture<Void> future = new CompletableFuture<>();
-        if (!isRunning.compareAndSet(false, true)) {
-            future.completeExceptionally(new IllegalStateException("已有测试正在执行中 (" + currentRunningCaseKey + ")，请稍候"));
-            return future;
-        }
-
-        currentRunningCaseKey = caseKey;
-        stopRequested = false;
-        final Object runToken = new Object();
-        currentRunToken = runToken;
-        testResultRegistry.startRun(TestRun.TRIGGER_MANUAL, Collections.singletonList(caseKey),
-                EnvironmentUtil.capture(tlqcnProperties));
-        currentTask = executorService.submit(() -> {
-            try {
-                executeInternal(caseKey, overrideParams);
-                future.complete(null);
-            } catch (Throwable t) {
-                future.completeExceptionally(t);
-            } finally {
-                finishRun(runToken);
+        final RunHandle runHandle;
+        synchronized (runLock) {
+            if (!isRunning.compareAndSet(false, true)) {
+                future.completeExceptionally(new IllegalStateException("已有测试正在执行中 (" + currentRunningCaseKey + ")，请稍候"));
+                return future;
             }
-        });
+            currentRunningCaseKey = caseKey;
+            stopRequested = false;
+            runHandle = new RunHandle();
+            currentRunToken = runHandle;
+            testResultRegistry.startRun(TestRun.TRIGGER_MANUAL, Collections.singletonList(caseKey),
+                    EnvironmentUtil.capture(tlqcnProperties));
+            try {
+                currentTask = executorService.submit(() -> {
+                    Throwable error = null;
+                    try {
+                        executeInternal(caseKey, overrideParams, runHandle);
+                    } catch (Throwable t) {
+                        error = t;
+                    } finally {
+                        finishRun(runHandle);
+                        if (error != null) {
+                            future.completeExceptionally(error);
+                        } else {
+                            future.complete(null);
+                        }
+                    }
+                });
+            } catch (Throwable submitEx) {
+                runHandle.cancelled.set(true);
+                testResultRegistry.finishRun(TestRun.STATUS_STOPPED);
+                currentRunningCaseKey = null;
+                currentTask = null;
+                currentRunToken = null;
+                isRunning.set(false);
+                future.completeExceptionally(submitEx);
+            }
+        }
 
         return future;
     }
@@ -171,47 +194,63 @@ public class TestRunnerService {
     public CompletableFuture<Void> runBatchCases(List<String> caseKeys,
             Map<String, Map<String, Object>> caseOverrides, String trigger) {
         CompletableFuture<Void> future = new CompletableFuture<>();
-        List<String> validKeys = new ArrayList<>();
+        Set<String> validKeySet = new LinkedHashSet<>();
         if (caseKeys != null) {
             for (String k : caseKeys) {
-                if (registeredCases.containsKey(k)) {
-                    validKeys.add(k);
+                if (k != null && registeredCases.containsKey(k)) {
+                    validKeySet.add(k);
                 }
             }
         }
+        List<String> validKeys = new ArrayList<>(validKeySet);
         if (validKeys.isEmpty()) {
             future.completeExceptionally(new IllegalArgumentException("用例列表为空或全部未注册"));
             return future;
         }
-        if (!isRunning.compareAndSet(false, true)) {
-            future.completeExceptionally(new IllegalStateException("已有测试正在执行中 (" + currentRunningCaseKey + ")，请稍候"));
-            return future;
-        }
-
-        stopRequested = false;
-        final Object runToken = new Object();
-        currentRunToken = runToken;
-        testResultRegistry.startRun(trigger != null ? trigger : TestRun.TRIGGER_BATCH, validKeys,
-                EnvironmentUtil.capture(tlqcnProperties));
-        currentTask = executorService.submit(() -> {
-            try {
-                for (String caseKey : caseKeys) {
-                    if (Thread.currentThread().isInterrupted()) {
-                        break;
-                    }
-                    if (registeredCases.containsKey(caseKey)) {
-                        currentRunningCaseKey = caseKey;
-                        Map<String, Object> override = (caseOverrides != null) ? caseOverrides.get(caseKey) : null;
-                        executeInternal(caseKey, override);
-                    }
-                }
-                future.complete(null);
-            } catch (Throwable t) {
-                future.completeExceptionally(t);
-            } finally {
-                finishRun(runToken);
+        final RunHandle runHandle;
+        synchronized (runLock) {
+            if (!isRunning.compareAndSet(false, true)) {
+                future.completeExceptionally(new IllegalStateException("已有测试正在执行中 (" + currentRunningCaseKey + ")，请稍候"));
+                return future;
             }
-        });
+            stopRequested = false;
+            runHandle = new RunHandle();
+            currentRunToken = runHandle;
+            testResultRegistry.startRun(trigger != null ? trigger : TestRun.TRIGGER_BATCH, validKeys,
+                    EnvironmentUtil.capture(tlqcnProperties));
+            try {
+                currentTask = executorService.submit(() -> {
+                    Throwable error = null;
+                    try {
+                        for (String caseKey : validKeys) {
+                            if (runHandle.cancelled.get() || Thread.currentThread().isInterrupted()) {
+                                break;
+                            }
+                            currentRunningCaseKey = caseKey;
+                            Map<String, Object> override = (caseOverrides != null) ? caseOverrides.get(caseKey) : null;
+                            executeInternal(caseKey, override, runHandle);
+                        }
+                    } catch (Throwable t) {
+                        error = t;
+                    } finally {
+                        finishRun(runHandle);
+                        if (error != null) {
+                            future.completeExceptionally(error);
+                        } else {
+                            future.complete(null);
+                        }
+                    }
+                });
+            } catch (Throwable submitEx) {
+                runHandle.cancelled.set(true);
+                testResultRegistry.finishRun(TestRun.STATUS_STOPPED);
+                currentRunningCaseKey = null;
+                currentTask = null;
+                currentRunToken = null;
+                isRunning.set(false);
+                future.completeExceptionally(submitEx);
+            }
+        }
 
         return future;
     }
@@ -219,13 +258,16 @@ public class TestRunnerService {
     /**
      * 一次调度收尾：仅当本次调度仍是当前调度时才清理状态，避免被 stop 后新启动的调度被旧线程误清理
      */
-    private void finishRun(Object runToken) {
-        if (currentRunToken == runToken) {
-            testResultRegistry.finishRun(stopRequested ? TestRun.STATUS_STOPPED : TestRun.STATUS_FINISHED);
-            isRunning.set(false);
-            currentRunningCaseKey = null;
-            currentTask = null;
-            currentRunToken = null;
+    private void finishRun(RunHandle runHandle) {
+        synchronized (runLock) {
+            if (currentRunToken == runHandle) {
+                testResultRegistry.finishRun(runHandle.cancelled.get() || stopRequested
+                        ? TestRun.STATUS_STOPPED : TestRun.STATUS_FINISHED);
+                currentRunningCaseKey = null;
+                currentTask = null;
+                currentRunToken = null;
+                isRunning.set(false);
+            }
         }
     }
 
@@ -337,30 +379,38 @@ public class TestRunnerService {
     /**
      * 中止当前正在运行的测试任务
      */
-    public synchronized boolean stopCurrentTest() {
-        if (currentTask != null && !currentTask.isDone()) {
-            stopRequested = true;
-            currentTask.cancel(true);
-            recycleWorkerExecutor();
-            if (currentRunningCaseKey != null) {
-                testResultRegistry.recordFailure(currentRunningCaseKey, 0, "用户手动终止执行", null);
+    public boolean stopCurrentTest() {
+        synchronized (runLock) {
+            RunHandle handle = currentRunToken;
+            if (handle != null && isRunning.get()) {
+                handle.cancelled.set(true);
+                stopRequested = true;
+                if (currentTask != null && !currentTask.isDone()) {
+                    currentTask.cancel(true);
+                }
+                recycleWorkerExecutor();
+                if (currentRunningCaseKey != null) {
+                    testResultRegistry.recordFailure(currentRunningCaseKey, 0, "用户手动终止执行", null);
+                }
+                testResultRegistry.finishRun(TestRun.STATUS_STOPPED);
+                try {
+                    executorService.shutdownNow();
+                } catch (Exception ignored) {
+                }
+                this.executorService = Executors.newSingleThreadExecutor(r -> {
+                    Thread t = new Thread(r, "test-runner-dispatcher");
+                    t.setDaemon(true);
+                    return t;
+                });
+                currentRunningCaseKey = null;
+                currentTask = null;
+                currentRunToken = null;
+                isRunning.set(false);
+                TestLogHelper.unbind();
+                return true;
             }
-            try {
-                executorService.shutdownNow();
-            } catch (Exception ignored) {
-            }
-            this.executorService = Executors.newSingleThreadExecutor(r -> {
-                Thread t = new Thread(r, "test-runner-dispatcher");
-                t.setDaemon(true);
-                return t;
-            });
-            isRunning.set(false);
-            currentRunningCaseKey = null;
-            currentTask = null;
-            TestLogHelper.unbind();
-            return true;
+            return false;
         }
-        return false;
     }
 
     /**
@@ -396,12 +446,15 @@ public class TestRunnerService {
             long testDurationMs = 600_000L;
             if (params != null && params.containsKey("testTimePerCase")) {
                 try {
-                    testDurationMs = Long.parseLong(String.valueOf(params.get("testTimePerCase")));
+                    long parsed = Long.parseLong(String.valueOf(params.get("testTimePerCase")).trim());
+                    if (parsed > 0) {
+                        testDurationMs = parsed;
+                    }
                 } catch (Exception ignored) {
                 }
             }
             // 压测场景缓冲 60 秒用于资源释放与统计收敛
-            return testDurationMs + 60_000L;
+            return Math.max(testDurationMs, 10_000L) + 60_000L;
         }
         long timeoutSec = tlqcnProperties.getWatchdogTimeoutSec();
         if (meta != null) {
@@ -483,16 +536,24 @@ public class TestRunnerService {
     /**
      * 内部执行单个用例的核心调度逻辑（具备看门狗超时熔断与专有日志捕获）
      */
-    private void executeInternal(String caseKey, Map<String, Object> overrideParams) {
+    private void executeInternal(String caseKey, Map<String, Object> overrideParams, RunHandle runHandle) {
+        if (runHandle.cancelled.get() || Thread.currentThread().isInterrupted()) {
+            return;
+        }
         TestCaseMeta meta = registeredCases.get(caseKey);
         if (meta == null) {
             log.error("========== [TestRunner] 未找到注册用例: {} ==========", caseKey);
-            testResultRegistry.recordFailure(caseKey, 0, "未注册的用例Key: " + caseKey, overrideParams);
+            if (!runHandle.cancelled.get()) {
+                testResultRegistry.recordFailure(caseKey, 0, "未注册的用例Key: " + caseKey, overrideParams);
+            }
             return;
         }
         Map<String, Object> effectiveParams = buildEffectiveParams(meta, overrideParams);
 
         long watchdogTimeoutMs = calculateWatchdogTimeoutMs(meta, effectiveParams);
+        if (runHandle.cancelled.get()) {
+            return;
+        }
         testResultRegistry.startRunning(caseKey, effectiveParams);
         CaseContext ctx = TestLogHelper.bind();
         long start = System.currentTimeMillis();
@@ -513,24 +574,39 @@ public class TestRunnerService {
                 long duration = System.currentTimeMillis() - start;
                 String timeoutSummary = String.format("用例执行超时熔断: 耗时超过看门狗时限 %d 秒", watchdogTimeoutMs / 1000);
                 log.error("========== [TestRunner] {} : {} ({}) ==========", timeoutSummary, meta.getName(), caseKey);
-                testResultRegistry.recordFailure(caseKey, duration, timeoutSummary, effectiveParams);
+                if (!runHandle.cancelled.get()) {
+                    testResultRegistry.recordFailure(caseKey, duration, timeoutSummary, effectiveParams);
+                }
                 recycleWorkerExecutor();
                 return;
+            } catch (InterruptedException ie) {
+                workerFuture.cancel(true);
+                Thread.currentThread().interrupt();
+                if (runHandle.cancelled.get()) {
+                    log.warn("========== [TestRunner] 用例已被手动中止: {} ({}) ==========", meta.getName(), caseKey);
+                    return;
+                }
+                throw ie;
             } catch (ExecutionException ee) {
                 Throwable cause = ee.getCause() != null ? ee.getCause() : ee;
                 throw cause;
             }
 
+            if (runHandle.cancelled.get()) {
+                return;
+            }
             long duration = System.currentTimeMillis() - start;
             finishCase(caseKey, meta, ctx, duration, effectiveParams);
         } catch (Throwable e) {
-            long duration = System.currentTimeMillis() - start;
-            String errorMsg;
-            if (stopRequested || e instanceof InterruptedException) {
-                errorMsg = "用户手动终止执行";
-            } else {
-                errorMsg = e.getMessage() != null ? e.getMessage() : e.toString();
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
             }
+            if (runHandle.cancelled.get()) {
+                log.warn("========== [TestRunner] 用例已被手动中止，跳过重复落账: {} ({}) ==========", meta.getName(), caseKey);
+                return;
+            }
+            long duration = System.currentTimeMillis() - start;
+            String errorMsg = e.getMessage() != null ? e.getMessage() : e.toString();
             String summary = ctx.summaryText();
             if (summary != null && !summary.isBlank() && !errorMsg.contains(summary)) {
                 errorMsg = summary + " | 异常: " + errorMsg;
@@ -639,19 +715,24 @@ public class TestRunnerService {
      * 容器销毁或服务卸载时优雅关闭调度线程池与用例看门狗工作线程
      */
     @PreDestroy
-    public synchronized void destroy() {
-        if (caseWorkerExecutor != null) {
-            try {
-                caseWorkerExecutor.shutdownNow();
-            } catch (Exception ignored) {
+    public void destroy() {
+        synchronized (runLock) {
+            if (currentRunToken != null) {
+                currentRunToken.cancelled.set(true);
             }
-        }
-        if (executorService != null) {
-            try {
-                executorService.shutdownNow();
-            } catch (Exception ignored) {
+            if (caseWorkerExecutor != null) {
+                try {
+                    caseWorkerExecutor.shutdownNow();
+                } catch (Exception ignored) {
+                }
             }
+            if (executorService != null) {
+                try {
+                    executorService.shutdownNow();
+                } catch (Exception ignored) {
+                }
+            }
+            log.info("[TestRunner] 调度引擎与工作线程池已安全释放");
         }
-        log.info("[TestRunner] 调度引擎与工作线程池已安全释放");
     }
 }

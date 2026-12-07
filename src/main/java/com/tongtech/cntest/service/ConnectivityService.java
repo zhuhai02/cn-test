@@ -23,6 +23,8 @@ public class ConnectivityService {
 
     private static final DateTimeFormatter FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final int DEFAULT_TIMEOUT_MS = 2000;
+    private static final int MIN_TIMEOUT_MS = 300;
+    private static final int MAX_TIMEOUT_MS = 10_000;
 
     private final TlqcnProperties tlqcnProperties;
     private final ExecutorService checkExecutor;
@@ -30,11 +32,18 @@ public class ConnectivityService {
     @Autowired
     public ConnectivityService(TlqcnProperties tlqcnProperties) {
         this.tlqcnProperties = tlqcnProperties;
-        this.checkExecutor = Executors.newCachedThreadPool(r -> {
+        this.checkExecutor = Executors.newFixedThreadPool(16, r -> {
             Thread t = new Thread(r, "connectivity-probe");
             t.setDaemon(true);
             return t;
         });
+    }
+
+    private static int clampTimeout(Integer timeoutMs) {
+        if (timeoutMs == null || timeoutMs <= 0) {
+            return DEFAULT_TIMEOUT_MS;
+        }
+        return Math.max(MIN_TIMEOUT_MS, Math.min(timeoutMs, MAX_TIMEOUT_MS));
     }
 
     @PreDestroy
@@ -55,32 +64,50 @@ public class ConnectivityService {
      * 执行全量多协议端点连通性探测（指定超时时间）
      */
     public ConnectivityReport checkAll(int timeoutMs) {
+        int safeTimeout = clampTimeout(timeoutMs);
         long startTime = System.currentTimeMillis();
         List<EndpointTask> tasks = collectConfiguredEndpoints();
 
         List<CompletableFuture<ConnectivityItem>> futures = new ArrayList<>();
         for (EndpointTask task : tasks) {
-            futures.add(CompletableFuture.supplyAsync(() -> probeEndpoint(task, timeoutMs), checkExecutor));
+            futures.add(CompletableFuture.supplyAsync(() -> probeEndpoint(task, safeTimeout), checkExecutor));
         }
 
         List<ConnectivityItem> items = new ArrayList<>();
         int reachable = 0;
         int unreachable = 0;
         int notConfigured = 0;
+        long overallDeadline = startTime + safeTimeout + 3000L;
 
-        for (CompletableFuture<ConnectivityItem> future : futures) {
+        for (int i = 0; i < futures.size(); i++) {
+            EndpointTask task = tasks.get(i);
+            CompletableFuture<ConnectivityItem> future = futures.get(i);
+            ConnectivityItem item;
             try {
-                ConnectivityItem item = future.get(timeoutMs + 1000L, TimeUnit.MILLISECONDS);
-                items.add(item);
-                if (item.getHost() == null || item.getHost().isBlank()) {
-                    notConfigured++;
-                } else if (item.isReachable()) {
-                    reachable++;
-                } else {
-                    unreachable++;
-                }
+                long remain = Math.max(100L, overallDeadline - System.currentTimeMillis());
+                item = future.get(remain, TimeUnit.MILLISECONDS);
             } catch (Exception e) {
-                log.warn("探测端点等待异常: {}", e.getMessage());
+                future.cancel(true);
+                log.warn("探测端点({})等待超时/异常: {}", task.rawUrl, e.getMessage());
+                item = ConnectivityItem.builder()
+                        .protocol(task.protocol)
+                        .name(task.name)
+                        .configKey(task.configKey)
+                        .rawUrl(task.rawUrl)
+                        .host(task.host)
+                        .port(task.port)
+                        .reachable(false)
+                        .latencyMs(System.currentTimeMillis() - startTime)
+                        .error("探测等待超时 (" + safeTimeout + "ms)")
+                        .build();
+            }
+            items.add(item);
+            if (item.getHost() == null || item.getHost().isBlank()) {
+                notConfigured++;
+            } else if (item.isReachable()) {
+                reachable++;
+            } else {
+                unreachable++;
             }
         }
 
@@ -101,13 +128,20 @@ public class ConnectivityService {
      * 单端点直接探测（支持通过 host+port 或 rawUrl）
      */
     public ConnectivityItem probeSingle(String host, Integer port, String url, Integer timeoutMs) {
-        int timeout = (timeoutMs != null && timeoutMs > 0) ? timeoutMs : DEFAULT_TIMEOUT_MS;
+        int timeout = clampTimeout(timeoutMs);
         String raw = url;
         String targetHost = host;
-        int targetPort = (port != null && port > 0) ? port : 0;
+        int targetPort = (port != null && port > 0 && port <= 65535) ? port : 0;
 
         if ((targetHost == null || targetHost.isBlank()) && url != null && !url.isBlank()) {
-            HostPort hp = parseHostPort(url, 80);
+            HostPort hp = parseHostPort(url, 0);
+            if (hp != null) {
+                targetHost = hp.host;
+                targetPort = hp.port;
+            }
+        } else if (targetHost != null && !targetHost.isBlank() && targetPort <= 0
+                && (targetHost.contains(":") || targetHost.contains("://"))) {
+            HostPort hp = parseHostPort(targetHost, 0);
             if (hp != null) {
                 targetHost = hp.host;
                 targetPort = hp.port;
@@ -210,7 +244,8 @@ public class ConnectivityService {
     }
 
     private ConnectivityItem probeEndpoint(EndpointTask task, int timeoutMs) {
-        if (task.host == null || task.host.isBlank() || task.port <= 0) {
+        int effectiveTimeout = clampTimeout(timeoutMs);
+        if (task.host == null || task.host.isBlank() || task.port <= 0 || task.port > 65535) {
             return ConnectivityItem.builder()
                     .protocol(task.protocol)
                     .name(task.name)
@@ -226,7 +261,7 @@ public class ConnectivityService {
 
         long start = System.nanoTime();
         try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress(task.host, task.port), Math.max(500, timeoutMs));
+            socket.connect(new InetSocketAddress(task.host, task.port), effectiveTimeout);
             long costMs = Math.max(1, (System.nanoTime() - start) / 1_000_000L);
             return ConnectivityItem.builder()
                     .protocol(task.protocol)
@@ -250,7 +285,7 @@ public class ConnectivityService {
                     .port(task.port)
                     .reachable(false)
                     .latencyMs(costMs)
-                    .error("连接超时 (" + timeoutMs + "ms)，防火墙未放行或服务无响应")
+                    .error("连接超时 (" + effectiveTimeout + "ms)，防火墙未放行或服务无响应")
                     .build();
         } catch (ConnectException e) {
             long costMs = (System.nanoTime() - start) / 1_000_000L;
@@ -301,19 +336,27 @@ public class ConnectivityService {
         if (item == null || item.isBlank()) return null;
         String s = item.trim();
 
+        int resolvedDefault = defaultPort;
         int schemaIdx = s.indexOf("://");
         if (schemaIdx >= 0) {
             String scheme = s.substring(0, schemaIdx).toLowerCase();
             s = s.substring(schemaIdx + 3);
-            if (defaultPort <= 0) {
-                defaultPort = switch (scheme) {
-                    case "http" -> 80;
-                    case "https" -> 443;
-                    case "tlqcn", "pulsar" -> 27294;
-                    case "amqp" -> 5672;
-                    case "mqtt", "tcp" -> 1883;
-                    default -> 80;
-                };
+            int schemePort = switch (scheme) {
+                case "https" -> 443;
+                case "http" -> 80;
+                case "tlqcn", "pulsar" -> 27294;
+                case "tlqcn+ssl", "pulsar+ssl" -> 6651;
+                case "amqp" -> 5672;
+                case "amqps" -> 5671;
+                case "mqtt", "tcp" -> 1883;
+                case "ssl", "mqtts" -> 8883;
+                default -> -1;
+            };
+            if (resolvedDefault <= 0) {
+                resolvedDefault = schemePort > 0 ? schemePort : 80;
+            } else if ("https".equals(scheme) || "amqps".equals(scheme) || "tlqcn+ssl".equals(scheme)
+                    || "pulsar+ssl".equals(scheme) || "mqtts".equals(scheme)) {
+                resolvedDefault = schemePort;
             }
         }
 
@@ -325,16 +368,21 @@ public class ConnectivityService {
         if (qIdx >= 0) {
             s = s.substring(0, qIdx);
         }
+        // 剥离 userinfo@ (如 amqp://user:pass@host:5672)
+        int atIdx = s.lastIndexOf('@');
+        if (atIdx >= 0) {
+            s = s.substring(atIdx + 1);
+        }
 
         String host;
-        int port = defaultPort;
+        int port = resolvedDefault;
 
         if (s.startsWith("[") && s.contains("]")) {
             int closeBracket = s.indexOf(']');
             host = s.substring(1, closeBracket);
             if (s.length() > closeBracket + 1 && s.charAt(closeBracket + 1) == ':') {
                 try {
-                    port = Integer.parseInt(s.substring(closeBracket + 2));
+                    port = Integer.parseInt(s.substring(closeBracket + 2).trim());
                 } catch (Exception ignored) {}
             }
         } else {
@@ -350,7 +398,13 @@ public class ConnectivityService {
         }
 
         if (host.isEmpty()) return null;
-        return new HostPort(host, port > 0 ? port : defaultPort);
+        if (port <= 0 || port > 65535) {
+            port = resolvedDefault;
+        }
+        if (port <= 0 || port > 65535) {
+            return null;
+        }
+        return new HostPort(host, port);
     }
 
     public static class HostPort {

@@ -4,7 +4,6 @@ import com.tongtech.cntest.runner.CaseParams;
 import com.tongtech.cntest.runner.annotation.CaseCategory;
 import com.tongtech.cntest.runner.annotation.Param;
 import com.tongtech.cntest.runner.annotation.TestCase;
-import com.tongtech.cntest.service.api.MotTestService;
 import com.tongtech.cntest.utils.CaseTemplate;
 import org.eclipse.paho.client.mqttv3.IMqttMessageListener;
 import org.eclipse.paho.client.mqttv3.MqttClient;
@@ -29,21 +28,32 @@ import java.util.concurrent.atomic.AtomicInteger;
  * MQTT 协议用例。每个用例自建订阅 / 发布客户端，用例结束后关闭；参数全部来自 {@link CaseParams}。
  */
 @Service
-public class MotTestServiceImpl implements MotTestService {
+public class MotTestServiceImpl {
     private static final Logger log = LoggerFactory.getLogger("PROTOCOL_TEST_LOGGER");
 
     private static final Marker PROTOCOL_TEST = MarkerFactory.getMarker("PROTOCOL_TEST");
 
     private static MqttClient connect(String url, String clientId) throws Exception {
-        String[] brokerUrls = url.split(",");
-        MqttClient client = new MqttClient(brokerUrls[0].trim(), clientId, new MemoryPersistence());
-        MqttConnectOptions options = new MqttConnectOptions();
-        options.setCleanSession(true);
-        options.setConnectionTimeout(10);
-        options.setKeepAliveInterval(30);
-        options.setServerURIs(brokerUrls);
-        client.connect(options);
-        return client;
+        String[] brokerUrls = java.util.Arrays.stream(url == null ? new String[0] : url.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .toArray(String[]::new);
+        if (brokerUrls.length == 0) {
+            throw new IllegalArgumentException("MQTT Broker URL 不能为空");
+        }
+        MqttClient client = new MqttClient(brokerUrls[0], clientId, new MemoryPersistence());
+        try {
+            MqttConnectOptions options = new MqttConnectOptions();
+            options.setCleanSession(true);
+            options.setConnectionTimeout(10);
+            options.setKeepAliveInterval(30);
+            options.setServerURIs(brokerUrls);
+            client.connect(options);
+            return client;
+        } catch (Exception e) {
+            closeQuietly(client);
+            throw e;
+        }
     }
 
     private static void closeQuietly(MqttClient client) {
@@ -52,15 +62,18 @@ public class MotTestServiceImpl implements MotTestService {
         }
         try {
             if (client.isConnected()) {
-                client.disconnect();
+                client.disconnect(3000);
             }
+        } catch (Exception e) {
+            log.warn(PROTOCOL_TEST, "MQTT Client 断开异常, clientId={}: {}", client.getClientId(), e.toString());
+        }
+        try {
             client.close();
         } catch (Exception e) {
             log.warn(PROTOCOL_TEST, "MQTT Client 关闭异常, clientId={}: {}", client.getClientId(), e.toString());
         }
     }
 
-    @Override
     @TestCase(key = "motSimpleTest", name = "MQTT 原生发布订阅", category = CaseCategory.MOT, poc = "POC 4.7",
             desc = "Eclipse Paho MqttClient 发布与订阅消息", switchKey = "enabled-simple-test", params = {
         @Param(key = "url", cfg = "tlqcn.mot-test-config.url"),
@@ -82,7 +95,8 @@ public class MotTestServiceImpl implements MotTestService {
             MqttClient subClient = null;
             MqttClient pubClient = null;
             AtomicInteger recvCount = new AtomicInteger(0);
-            CountDownLatch latch = new CountDownLatch(msgNum);
+            java.util.Set<String> distinctPayloads = java.util.concurrent.ConcurrentHashMap.newKeySet();
+            CountDownLatch latch = new CountDownLatch(Math.max(0, msgNum));
             try {
                 scope.step(1, 3, "建立独立订阅客户端 <" + subClientId + "> 并订阅 Topic(QoS=" + qos + ")...");
                 subClient = connect(url, subClientId);
@@ -92,7 +106,9 @@ public class MotTestServiceImpl implements MotTestService {
                         int c = recvCount.incrementAndGet();
                         scope.receive(c, msgNum, "MqttSubscriber", message.getId() > 0 ? message.getId() : c, payload,
                                 "topic=" + t + ", qos=" + message.getQos());
-                        latch.countDown();
+                        if (distinctPayloads.add(payload)) {
+                            latch.countDown();
+                        }
                     } else {
                         log.debug(PROTOCOL_TEST, "跳过非本批次MQTT消息: {}", payload);
                     }
@@ -113,10 +129,10 @@ public class MotTestServiceImpl implements MotTestService {
                 scope.step(3, 3, "自适应等待订阅端全量接收并核验 QoS 交付保障...");
                 boolean completed = latch.await(Math.max(6000, msgNum * 300L), TimeUnit.MILLISECONDS);
 
-                int totalReceived = recvCount.get();
-                boolean pass = msgNum > 0 && totalReceived >= msgNum;
-                String summary = String.format("MQTT发布订阅验证%s: 发布端[%s] -> 订阅端[%s], QoS=%d, 发送=%d, 成功消费=%d",
-                        pass ? "通过" : "未达预期", pubClientId, subClientId, qos, msgNum, totalReceived);
+                int distinctReceived = distinctPayloads.size();
+                boolean pass = msgNum > 0 && distinctReceived >= msgNum;
+                String summary = String.format("MQTT发布订阅验证%s: 发布端[%s] -> 订阅端[%s], QoS=%d, 发送=%d, 去重消费=%d (总接收=%d)",
+                        pass ? "通过" : "未达预期", pubClientId, subClientId, qos, msgNum, distinctReceived, recvCount.get());
                 String detail = String.format("耗时=%dms, topic=%s, qos=%d, 等待完成=%s", scope.elapsedMs(), topic, qos, completed);
                 return scope.verdict(pass, summary, detail);
             } finally {

@@ -31,35 +31,35 @@ public class CaseContext {
     private boolean skipped;
     private String skipReason;
 
-    void add(boolean pass, String summary, String detail) {
+    synchronized void add(boolean pass, String summary, String detail) {
         verdicts.add(new Verdict(pass, summary, detail));
     }
 
-    void markSkipped(String reason) {
+    synchronized void markSkipped(String reason) {
         this.skipped = true;
         this.skipReason = reason;
     }
 
-    public boolean isSkipped() {
+    public synchronized boolean isSkipped() {
         return skipped;
     }
 
-    public String getSkipReason() {
+    public synchronized String getSkipReason() {
         return skipReason;
     }
 
-    public List<Verdict> getVerdicts() {
-        return verdicts;
+    public synchronized List<Verdict> getVerdicts() {
+        return new ArrayList<>(verdicts);
     }
 
-    public int getFailCount() {
+    public synchronized int getFailCount() {
         return (int) verdicts.stream().filter(v -> !v.pass).count();
     }
 
     /**
      * @return 全部判定取 AND；无任何判定返回 null
      */
-    public Boolean allPass() {
+    public synchronized Boolean allPass() {
         if (verdicts.isEmpty()) {
             return null;
         }
@@ -69,7 +69,7 @@ public class CaseContext {
     /**
      * 最终摘要：最后一条判定摘要；存在失败判定且最后一条为通过时，追加失败条数提示
      */
-    public String summaryText() {
+    public synchronized String summaryText() {
         if (verdicts.isEmpty()) {
             return skipped ? "用例已跳过: " + (skipReason != null ? skipReason : "") : null;
         }
@@ -84,7 +84,7 @@ public class CaseContext {
     /**
      * 关键数据：拼接所有带 detail 的判定明细
      */
-    public String detailText() {
+    public synchronized String detailText() {
         StringBuilder sb = new StringBuilder();
         for (Verdict v : verdicts) {
             if (v.detail != null && !v.detail.isBlank()) {

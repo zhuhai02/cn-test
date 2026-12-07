@@ -4,7 +4,6 @@ import com.tongtech.cntest.runner.CaseParams;
 import com.tongtech.cntest.runner.annotation.CaseCategory;
 import com.tongtech.cntest.runner.annotation.Param;
 import com.tongtech.cntest.runner.annotation.TestCase;
-import com.tongtech.cntest.service.api.RotTestService;
 import com.tongtech.cntest.utils.CaseTemplate;
 import org.apache.rocketmq.client.consumer.DefaultMQPullConsumer;
 import org.apache.rocketmq.client.consumer.DefaultMQPushConsumer;
@@ -15,6 +14,7 @@ import org.apache.rocketmq.client.consumer.listener.MessageListenerConcurrently;
 import org.apache.rocketmq.client.producer.DefaultMQProducer;
 import org.apache.rocketmq.client.producer.SendCallback;
 import org.apache.rocketmq.client.producer.SendResult;
+import org.apache.rocketmq.client.producer.SendStatus;
 import org.apache.rocketmq.common.consumer.ConsumeFromWhere;
 import org.apache.rocketmq.common.message.Message;
 import org.apache.rocketmq.common.message.MessageExt;
@@ -38,7 +38,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 参数全部来自 {@link CaseParams}。
  */
 @Service
-public class RotTestServiceImpl implements RotTestService {
+public class RotTestServiceImpl {
     private static final Logger log = LoggerFactory.getLogger("PROTOCOL_TEST_LOGGER");
 
     private static final Marker PROTOCOL_TEST = MarkerFactory.getMarker("PROTOCOL_TEST");
@@ -128,11 +128,14 @@ public class RotTestServiceImpl implements RotTestService {
         for (int i = 0; i < size; i++) {
             String msgStr = "Rocketmq协议简单消息，num:" + i + ",time:" + System.currentTimeMillis();
             SendResult sendResult = producer.send(buildMessage(topic, tag, msgStr));
+            if (sendResult == null || sendResult.getSendStatus() != SendStatus.SEND_OK) {
+                throw new IllegalStateException("RocketMQ 发送状态异常: "
+                        + (sendResult != null ? sendResult.getSendStatus() : "null"));
+            }
             scope.send(i + 1, size, sendResult.getMsgId(), msgStr, "tag=" + tag);
         }
     }
 
-    @Override
     @TestCase(key = "rotSyncSendTest", name = "RocketMQ 同步发送", category = CaseCategory.ROT, poc = "POC 3.2",
             desc = "原生 DefaultMQProducer 同步发送", switchKey = "enabled-sync-send-test", params = {
         @Param(key = "url", cfg = "tlqcn.rot-test-config.url"),
@@ -156,8 +159,15 @@ public class RotTestServiceImpl implements RotTestService {
                     String msgStr = "Rocketmq协议同步发送消息，num:" + i + ",time:" + System.currentTimeMillis();
                     try {
                         SendResult sendResult = producer.send(buildMessage(topic, tag, msgStr));
-                        successCount++;
-                        scope.send(i + 1, msgNum, sendResult.getMsgId(), msgStr, "状态: " + sendResult.getSendStatus());
+                        if (sendResult != null && sendResult.getSendStatus() == SendStatus.SEND_OK) {
+                            successCount++;
+                            scope.send(i + 1, msgNum, sendResult.getMsgId(), msgStr, "状态: " + sendResult.getSendStatus());
+                        } else {
+                            failCount++;
+                            String st = sendResult != null ? String.valueOf(sendResult.getSendStatus()) : "null";
+                            failures.add("num=" + i + ": SendStatus=" + st);
+                            log.error(PROTOCOL_TEST, "Rocketmq协议同步发送返回非 SEND_OK，num={}, status={}", i, st);
+                        }
                     } catch (Exception sendEx) {
                         failCount++;
                         failures.add("num=" + i + ": " + sendEx);
@@ -177,7 +187,6 @@ public class RotTestServiceImpl implements RotTestService {
         });
     }
 
-    @Override
     @TestCase(key = "rotAsyncSendTest", name = "RocketMQ 异步发送", category = CaseCategory.ROT, poc = "POC 3.3",
             desc = "原生 DefaultMQProducer send+SendCallback 异步回调", switchKey = "enabled-async-send-test", params = {
         @Param(key = "url", cfg = "tlqcn.rot-test-config.url"),
@@ -207,8 +216,15 @@ public class RotTestServiceImpl implements RotTestService {
                         producer.send(buildMessage(topic, tag, msgStr), new SendCallback() {
                             @Override
                             public void onSuccess(SendResult sendResult) {
-                                int curr = sendOk.incrementAndGet();
-                                scope.send(curr, msgNum, sendResult.getMsgId(), msgStr, "RocketMQ异步回调成功");
+                                if (sendResult != null && sendResult.getSendStatus() == SendStatus.SEND_OK) {
+                                    int curr = sendOk.incrementAndGet();
+                                    scope.send(curr, msgNum, sendResult.getMsgId(), msgStr, "RocketMQ异步回调成功");
+                                } else {
+                                    sendFail.incrementAndGet();
+                                    String st = sendResult != null ? String.valueOf(sendResult.getSendStatus()) : "null";
+                                    failures.add(msgStr + " -> SendStatus=" + st);
+                                    log.error(PROTOCOL_TEST, "Rocketmq协议异步发送返回非 SEND_OK: {}", st);
+                                }
                                 countDownLatch.countDown();
                             }
 
@@ -242,7 +258,6 @@ public class RotTestServiceImpl implements RotTestService {
         });
     }
 
-    @Override
     @TestCase(key = "rotOnewaySendTest", name = "RocketMQ 单向发送", category = CaseCategory.ROT, poc = "POC 3.4",
             desc = "原生 DefaultMQProducer sendOneway 单向快速发送", switchKey = "enabled-oneway-send-test", params = {
         @Param(key = "url", cfg = "tlqcn.rot-test-config.url"),
@@ -285,7 +300,6 @@ public class RotTestServiceImpl implements RotTestService {
         });
     }
 
-    @Override
     @TestCase(key = "rotConsumerPullTest", name = "RocketMQ 拉取消费", category = CaseCategory.ROT, poc = "POC 3.14",
             desc = "原生 DefaultMQPullConsumer 批量拉取消费", switchKey = "enabled-consumer-pull-test", params = {
         @Param(key = "url", cfg = "tlqcn.rot-test-config.url"),
@@ -335,14 +349,20 @@ public class RotTestServiceImpl implements RotTestService {
 
                 scope.step(3, 3, "遍历队列主动 Pull 拉取并更新 offset...");
                 AtomicInteger totalPulled = new AtomicInteger(0);
-                long deadline = System.currentTimeMillis() + 15000;
+                Set<String> pulledMsgIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
+                long deadline = System.currentTimeMillis() + Math.max(15_000L, pullCount * 200L);
 
-                while (totalPulled.get() < pullCount && System.currentTimeMillis() < deadline) {
+                while (pulledMsgIds.size() < pullCount && System.currentTimeMillis() < deadline
+                        && !Thread.currentThread().isInterrupted()) {
                     if (mqs == null || mqs.isEmpty()) {
                         mqs = consumer.fetchSubscribeMessageQueues(topic);
                     }
                     if (mqs != null) {
                         for (MessageQueue mq : mqs) {
+                            if (pulledMsgIds.size() >= pullCount || System.currentTimeMillis() >= deadline
+                                    || Thread.currentThread().isInterrupted()) {
+                                break;
+                            }
                             try {
                                 long offset = offsetTable.get(mq) != null ? offsetTable.get(mq) : -1;
                                 if (offset < 0) {
@@ -353,31 +373,39 @@ public class RotTestServiceImpl implements RotTestService {
                                         offset = Math.max(0, consumer.minOffset(mq));
                                     }
                                 }
-                                PullResult pullResult = consumer.pullBlockIfNotFound(mq, pullTag, offset, 32);
+                                // 使用非阻塞 pull 避免每个空队列长轮询 20s 叠加触发看门狗超时
+                                PullResult pullResult = consumer.pull(mq, pullTag, offset, 32);
                                 List<MessageExt> messages = pullResult.getMsgFoundList();
                                 if (messages != null && !messages.isEmpty()) {
                                     for (MessageExt message : messages) {
-                                        int c = totalPulled.incrementAndGet();
-                                        scope.receive(c, pullCount, "PullConsumer", message.getMsgId(), bodyOf(message),
-                                                "queue=" + mq.getQueueId() + ", offset=" + message.getQueueOffset());
+                                        String id = message.getMsgId() != null ? message.getMsgId()
+                                                : (mq.getQueueId() + "@" + message.getQueueOffset());
+                                        if (pulledMsgIds.add(id)) {
+                                            int c = totalPulled.incrementAndGet();
+                                            scope.receive(c, pullCount, "PullConsumer", message.getMsgId(), bodyOf(message),
+                                                    "queue=" + mq.getQueueId() + ", offset=" + message.getQueueOffset());
+                                        }
                                         consumer.updateConsumeOffset(mq, message.getQueueOffset() + 1);
                                     }
                                 }
                                 offsetTable.put(mq, pullResult.getNextBeginOffset());
+                            } catch (InterruptedException ie) {
+                                Thread.currentThread().interrupt();
+                                break;
                             } catch (Exception e) {
                                 log.error(PROTOCOL_TEST, "Pull 消费异常", e);
                             }
                         }
                     }
-                    if (totalPulled.get() >= pullCount) {
+                    if (pulledMsgIds.size() >= pullCount || Thread.currentThread().isInterrupted()) {
                         break;
                     }
-                    Thread.sleep(500);
+                    Thread.sleep(300);
                 }
 
-                boolean pass = pullCount > 0 && totalPulled.get() >= pullCount;
-                String summary = String.format("RocketMQ Pull消费验证%s: 预期=%d 条, 实际拉取=%d 条",
-                        pass ? "通过" : "未达预期", pullCount, totalPulled.get());
+                boolean pass = pullCount > 0 && pulledMsgIds.size() >= pullCount;
+                String summary = String.format("RocketMQ Pull消费验证%s: 预期=%d 条, 去重拉取=%d 条",
+                        pass ? "通过" : "未达预期", pullCount, pulledMsgIds.size());
                 return scope.verdict(pass, summary, "耗时: " + scope.elapsedMs() + "ms");
             } finally {
                 closeConsumer(consumer);
@@ -386,7 +414,6 @@ public class RotTestServiceImpl implements RotTestService {
         });
     }
 
-    @Override
     @TestCase(key = "rotConsumerPushTest", name = "RocketMQ 推送消费", category = CaseCategory.ROT, poc = "POC 3.15",
             desc = "原生 DefaultMQPushConsumer 监听器推送消费", switchKey = "enabled-consumer-push-test", params = {
         @Param(key = "url", cfg = "tlqcn.rot-test-config.url"),
@@ -422,16 +449,20 @@ public class RotTestServiceImpl implements RotTestService {
                 consumer.setMessageModel(MessageModel.CLUSTERING);
 
                 AtomicInteger pushedCount = new AtomicInteger(0);
+                Set<String> pushedIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
                 AtomicInteger skippedCount = new AtomicInteger(0);
-                CountDownLatch pushLatch = new CountDownLatch(pushCount);
+                CountDownLatch pushLatch = new CountDownLatch(Math.max(0, pushCount));
                 consumer.registerMessageListener((MessageListenerConcurrently) (msgs, context) -> {
                     for (MessageExt ext : msgs) {
                         String body = bodyOf(ext);
                         if (body.contains(batchTag)) {
-                            int c = pushedCount.incrementAndGet();
-                            scope.receive(c, pushCount, "PushConsumer", ext.getMsgId(), body,
-                                    "topic=" + ext.getTopic() + ", tags=" + ext.getTags());
-                            pushLatch.countDown();
+                            String id = ext.getMsgId() != null ? ext.getMsgId() : body;
+                            if (pushedIds.add(id)) {
+                                int c = pushedCount.incrementAndGet();
+                                scope.receive(c, pushCount, "PushConsumer", ext.getMsgId(), body,
+                                        "topic=" + ext.getTopic() + ", tags=" + ext.getTags());
+                                pushLatch.countDown();
+                            }
                         } else {
                             skippedCount.incrementAndGet();
                             log.debug(PROTOCOL_TEST, "跳过非本批次消息: {}", body);
@@ -445,15 +476,19 @@ public class RotTestServiceImpl implements RotTestService {
                 for (int i = 0; i < pushCount; i++) {
                     String msgStr = "Rocketmq协议push消息[" + batchTag + "],num:" + i + ",time:" + System.currentTimeMillis();
                     SendResult sendResult = producer.send(buildMessage(topic, pushTag, msgStr));
+                    if (sendResult == null || sendResult.getSendStatus() != SendStatus.SEND_OK) {
+                        throw new IllegalStateException("RocketMQ Push前置发送状态异常: "
+                                + (sendResult != null ? sendResult.getSendStatus() : "null"));
+                    }
                     scope.send(i + 1, pushCount, sendResult.getMsgId(), msgStr, "状态: " + sendResult.getSendStatus());
                 }
 
                 scope.step(3, 3, "自适应等待 Push 推送消费 (CountDownLatch)...");
                 boolean completed = pushLatch.await(20, TimeUnit.SECONDS);
 
-                boolean pass = pushCount > 0 && pushedCount.get() >= pushCount;
-                String summary = String.format("RocketMQ Push消费验证%s: 预期=%d 条, 实际推送接收=%d 条, 跳过历史/非本批次=%d 条",
-                        pass ? "通过" : "未达预期", pushCount, pushedCount.get(), skippedCount.get());
+                boolean pass = pushCount > 0 && pushedIds.size() >= pushCount;
+                String summary = String.format("RocketMQ Push消费验证%s: 预期=%d 条, 去重推送接收=%d 条, 跳过历史/非本批次=%d 条",
+                        pass ? "通过" : "未达预期", pushCount, pushedIds.size(), skippedCount.get());
                 return scope.verdict(pass, summary, "耗时: " + scope.elapsedMs() + "ms, 等待完成=" + completed);
             } finally {
                 closeConsumer(consumer);

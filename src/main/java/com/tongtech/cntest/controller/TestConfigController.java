@@ -83,7 +83,16 @@ public class TestConfigController {
                     }
                 }
                 if (srcClient.getAuthentication() != null) {
-                    targetClient.setAuthentication(srcClient.getAuthentication());
+                    TlqcnProperties.Authentication srcAuth = srcClient.getAuthentication();
+                    TlqcnProperties.Authentication targetAuth = targetClient.getAuthentication();
+                    if (targetAuth == null) {
+                        targetClient.setAuthentication(srcAuth);
+                    } else {
+                        targetAuth.setEnabled(srcAuth.isEnabled());
+                        if (srcAuth.getToken() != null && !srcAuth.getToken().isBlank()) {
+                            targetAuth.setToken(srcAuth.getToken().trim());
+                        }
+                    }
                 }
             }
         }
@@ -129,6 +138,8 @@ public class TestConfigController {
                 if (src.getTopic() != null && !src.getTopic().isBlank()) target.setTopic(src.getTopic().trim());
                 if (src.getMsgNum() > 0) target.setMsgNum(src.getMsgNum());
                 if (src.getVirtualHost() != null && !src.getVirtualHost().isBlank()) target.setVirtualHost(src.getVirtualHost().trim());
+                if (src.getUsername() != null && !src.getUsername().isBlank()) target.setUsername(src.getUsername().trim());
+                if (src.getPassword() != null && !src.getPassword().isBlank()) target.setPassword(src.getPassword().trim());
                 if (src.getExchangeName() != null && !src.getExchangeName().isBlank()) target.setExchangeName(src.getExchangeName().trim());
                 if (src.getQueueName() != null && !src.getQueueName().isBlank()) target.setQueueName(src.getQueueName().trim());
                 if (src.getRoutingKeys() != null) target.setRoutingKeys(src.getRoutingKeys().trim());
@@ -154,7 +165,7 @@ public class TestConfigController {
                 if (src.getUrl() != null && !src.getUrl().isBlank()) target.setUrl(src.getUrl().trim());
                 if (src.getTopic() != null && !src.getTopic().isBlank()) target.setTopic(src.getTopic().trim());
                 if (src.getMsgNum() > 0) target.setMsgNum(src.getMsgNum());
-                if (src.getQos() >= 0) target.setQos(src.getQos());
+                if (src.getQos() >= 0 && src.getQos() <= 2) target.setQos(src.getQos());
             }
         }
         if (newConfig.getJmsTestConfig() != null) {
@@ -196,18 +207,26 @@ public class TestConfigController {
      * 单独切换某个用例开关
      */
     @PostMapping("/case-switch")
-    public ResponseEntity<Map<String, Object>> updateCaseSwitch(@RequestBody Map<String, Object> payload) {
-        String caseKey = (String) payload.get("caseKey");
-        Boolean enabled = (Boolean) payload.get("enabled");
-        if (caseKey == null || enabled == null) {
-            return ResponseEntity.badRequest().body(Collections.singletonMap("message", "caseKey 与 enabled 不能为空"));
+    public ResponseEntity<Map<String, Object>> updateCaseSwitch(@RequestBody(required = false) Map<String, Object> payload) {
+        if (payload == null) {
+            return ResponseEntity.badRequest().body(Collections.singletonMap("message", "请求体不能为空"));
+        }
+        Object keyObj = payload.get("caseKey");
+        Object enabledObj = payload.get("enabled");
+        if (!(keyObj instanceof String caseKey) || caseKey.isBlank() || !(enabledObj instanceof Boolean enabled)) {
+            return ResponseEntity.badRequest().body(Collections.singletonMap("message", "caseKey (String) 与 enabled (Boolean) 不能为空"));
         }
 
         // 开关路径由 @TestCase.switchKey 推导：统一写配置对象并按 yml 键持久化
         if (testRunnerService.getCaseMeta(caseKey) == null) {
             return ResponseEntity.badRequest().body(Collections.singletonMap("message", "未注册的用例: " + caseKey));
         }
-        String yamlPath = testRunnerService.setCaseSwitch(caseKey, enabled);
+        String yamlPath;
+        try {
+            yamlPath = testRunnerService.setCaseSwitch(caseKey, enabled);
+        } catch (IllegalStateException ex) {
+            return ResponseEntity.badRequest().body(Collections.singletonMap("message", ex.getMessage()));
+        }
         testRunnerService.refreshCaseEnabledStatus();
         if (yamlPath != null) {
             persistCaseSwitchToYamlFiles(yamlPath, enabled);
@@ -229,6 +248,13 @@ public class TestConfigController {
                 if (fc.getPrimaryHttpUrl() != null) updates.put("tlqcn.client.failover-config.primary-http-url", fc.getPrimaryHttpUrl());
                 if (fc.getSecondaryUrl() != null) updates.put("tlqcn.client.failover-config.secondary-url", fc.getSecondaryUrl());
                 if (fc.getSecondaryHttpUrl() != null) updates.put("tlqcn.client.failover-config.secondary-http-url", fc.getSecondaryHttpUrl());
+                if (fc.getCheckTopic() != null) updates.put("tlqcn.client.failover-config.check-topic", fc.getCheckTopic());
+            }
+            if (c.getAuthentication() != null) {
+                updates.put("tlqcn.client.authentication.enabled", String.valueOf(c.getAuthentication().isEnabled()));
+                if (c.getAuthentication().getToken() != null && !c.getAuthentication().getToken().isBlank()) {
+                    updates.put("tlqcn.client.authentication.token", c.getAuthentication().getToken());
+                }
             }
         }
 
@@ -238,6 +264,8 @@ public class TestConfigController {
             updates.put("tlqcn.function-test-config.msg-num", String.valueOf(fc.getMsgNum()));
             updates.put("tlqcn.function-test-config.consumer-num", String.valueOf(fc.getConsumerNum()));
             updates.put("tlqcn.function-test-config.topic-partition-num", String.valueOf(fc.getTopicPartitionNum()));
+            if (fc.getPublicKeyPath() != null) updates.put("tlqcn.function-test-config.public-key-path", fc.getPublicKeyPath());
+            if (fc.getPrivateKeyPath() != null) updates.put("tlqcn.function-test-config.private-key-path", fc.getPrivateKeyPath());
         }
 
         if (props.getRotTestConfig() != null) {
@@ -245,6 +273,9 @@ public class TestConfigController {
             if (rot.getUrl() != null) updates.put("tlqcn.rot-test-config.url", rot.getUrl());
             if (rot.getTopic() != null) updates.put("tlqcn.rot-test-config.topic", rot.getTopic());
             updates.put("tlqcn.rot-test-config.msg-num", String.valueOf(rot.getMsgNum()));
+            if (rot.getProducerGroup() != null) updates.put("tlqcn.rot-test-config.producer-group", rot.getProducerGroup());
+            if (rot.getConsumerGroup() != null) updates.put("tlqcn.rot-test-config.consumer-group", rot.getConsumerGroup());
+            if (rot.getTag() != null) updates.put("tlqcn.rot-test-config.tag", rot.getTag());
         }
 
         if (props.getAotTestConfig() != null) {
@@ -257,6 +288,7 @@ public class TestConfigController {
             updates.put("tlqcn.aot-test-config.msg-num", String.valueOf(aot.getMsgNum()));
             if (aot.getExchangeName() != null) updates.put("tlqcn.aot-test-config.exchange-name", aot.getExchangeName());
             if (aot.getQueueName() != null) updates.put("tlqcn.aot-test-config.queue-name", aot.getQueueName());
+            if (aot.getRoutingKeys() != null) updates.put("tlqcn.aot-test-config.routing-keys", aot.getRoutingKeys());
         }
 
         if (props.getKotTestConfig() != null) {
@@ -287,9 +319,7 @@ public class TestConfigController {
             if (perf.getTopic() != null) updates.put("tlqcn.perf-param-configs.topic", perf.getTopic());
             updates.put("tlqcn.perf-param-configs.test-time-per-case", String.valueOf(perf.getTestTimePerCase()));
             updates.put("tlqcn.perf-param-configs.log-interval", String.valueOf(perf.getLogInterval()));
-            if (perf.getS2cRtThresholdMs() > 0) {
-                updates.put("tlqcn.perf-param-configs.s2c-rt-threshold-ms", String.valueOf(perf.getS2cRtThresholdMs()));
-            }
+            updates.put("tlqcn.perf-param-configs.s2c-rt-threshold-ms", String.valueOf(Math.max(0.0, perf.getS2cRtThresholdMs())));
         }
 
         // 查找并更新源码与运行时的 application.yml

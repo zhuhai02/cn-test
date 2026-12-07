@@ -148,18 +148,21 @@ public final class CaseTemplate {
             log.error(marker, "{} 用例执行异常", caseName, e);
             verdict = Verdict.fail("执行异常: " + e, null);
         }
-        if (owner != null && !TestLogHelper.isCurrentContext(owner)) {
-            log.warn(marker, "{} 已结束（可能被看门狗熔断），忽略迟到的判定: {} | {}", caseName,
-                    verdict.pass() ? "PASS" : (verdict.skipped() ? "SKIPPED" : "FAIL"), verdict.summary());
-            return;
-        }
         long duration = System.currentTimeMillis() - start;
         if (verdict.skipped()) {
-            TestLogHelper.logSkipped(log, marker, caseCode, caseName, verdict.skippedReason());
-            TestLogHelper.logCaseEnd(log, marker, caseCode, caseName, false, duration);
+            if (!TestLogHelper.logSkippedIfOwner(owner, log, marker, caseCode, caseName, verdict.skippedReason())) {
+                log.warn(marker, "{} 已结束（可能被看门狗熔断），忽略迟到的跳过判定: {}", caseName, verdict.skippedReason());
+                return;
+            }
+            TestLogHelper.logCaseEndSkipped(log, marker, caseCode, caseName, duration);
             return;
         }
-        TestLogHelper.logVerdict(log, marker, caseCode, caseName, verdict.pass(), verdict.summary(), verdict.detail());
+        if (!TestLogHelper.logVerdictIfOwner(owner, log, marker, caseCode, caseName, verdict.pass(), verdict.summary(),
+                verdict.detail())) {
+            log.warn(marker, "{} 已结束（可能被看门狗熔断），忽略迟到的判定: {} | {}", caseName,
+                    verdict.pass() ? "PASS" : "FAIL", verdict.summary());
+            return;
+        }
         TestLogHelper.logCaseEnd(log, marker, caseCode, caseName, verdict.pass(), duration);
     }
 }

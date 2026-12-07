@@ -49,5 +49,26 @@ public class YamlConfigHelperTest {
         assertTrue(result.contains("    enabled-sync-send-test: true"));
         assertTrue(result.contains("    url: 192.168.1.1:9876"));
     }
+
+    @Test
+    public void testYamlSafetyQuotingCommentedKeyAndHashValue() {
+        List<String> original = Arrays.asList(
+                "tlqcn:",
+                "  aot-test-config:",
+                "    password: \"old#pass\" # 保留注释",
+                "  perf-param-configs:",
+                "    # s2c-rt-threshold-ms: 15.0"
+        );
+        Map<String, String> updates = new HashMap<>();
+        updates.put("tlqcn.aot-test-config.password", "new#pass\ninjected: true");
+        updates.put("tlqcn.perf-param-configs.s2c-rt-threshold-ms", "12.5");
+
+        List<String> result = YamlConfigHelper.updateYamlLines(original, updates);
+
+        assertTrue(result.contains("    password: \"new#passinjected: true\" # 保留注释"),
+                "必须剥离换行防止 YAML 注入并保留引号内 # 与行尾注释: " + result);
+        assertTrue(result.contains("    s2c-rt-threshold-ms: 12.5"),
+                "被注释的配置项更新后应自动取消注释: " + result);
+    }
 }
 

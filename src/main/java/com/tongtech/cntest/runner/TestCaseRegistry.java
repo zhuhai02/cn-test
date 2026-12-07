@@ -56,6 +56,7 @@ public class TestCaseRegistry {
 
     private void scan() {
         List<TestCaseDescriptor> found = new ArrayList<>();
+        java.util.Set<String> seenKeys = new java.util.HashSet<>();
         for (String name : applicationContext.getBeanDefinitionNames()) {
             Class<?> type = applicationContext.getType(name);
             if (type == null) {
@@ -79,7 +80,7 @@ public class TestCaseRegistry {
                 }
                 Supplier<Object> beanSupplier = () -> applicationContext.getBean(name);
                 TestCaseDescriptor d = new TestCaseDescriptor(ann, beanSupplier, m, provider);
-                if (descriptors.containsKey(d.getCaseKey())) {
+                if (!seenKeys.add(d.getCaseKey())) {
                     throw new IllegalStateException("用例 key 重复: " + d.getCaseKey());
                 }
                 found.add(d);

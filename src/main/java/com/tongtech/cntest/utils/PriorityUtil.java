@@ -1,6 +1,9 @@
 package com.tongtech.cntest.utils;
 
+import com.tongtech.cntest.config.TlqcnProperties;
+import com.tongtech.tlqcn.client.api.AuthenticationFactory;
 import com.tongtech.tlqcn.client.api.BatchReceivePolicy;
+import com.tongtech.tlqcn.client.api.ClientBuilder;
 import com.tongtech.tlqcn.client.api.Consumer;
 import com.tongtech.tlqcn.client.api.MessageId;
 import com.tongtech.tlqcn.client.api.Messages;
@@ -28,44 +31,124 @@ public class PriorityUtil {
 
     private static final String subName = "sub";
 
-    private static TlqcnClient client;
-    private static final Map<Integer, Producer<byte[]>> priorityProducerMap = new ConcurrentHashMap<>();
-    private static final Map<Integer, Consumer<byte[]>> priorityConsumerMap = new ConcurrentHashMap<>();
-    private static final Map<Integer, Messages<byte[]>> priorityMessagesMap = new ConcurrentHashMap<>();
+    public record ModeResult(boolean pass, String summary, String detail) {
+    }
+
+    /** 校验绝对优先级消费序列：高优先级（数值更小）未消费完前，不得穿插更低优先级（即序列必须单调非递减且不跳级） */
+    static boolean isAbsolutePriorityOrderValid(List<Integer> consumedPriorities) {
+        if (consumedPriorities == null || consumedPriorities.isEmpty()) {
+            return false;
+        }
+        int maxSeen = consumedPriorities.get(0);
+        if (maxSeen < 0) {
+            return false;
+        }
+        for (int pri : consumedPriorities) {
+            if (pri < maxSeen || pri > maxSeen + 1) {
+                return false;
+            }
+            if (pri > maxSeen) {
+                maxSeen = pri;
+            }
+        }
+        return true;
+    }
 
     public static void startTest(int totalPriority, String topicPrefix, String serviceUrl, boolean isAbsolutePriority)
             throws ExecutionException, InterruptedException, TlqcnClientException {
+        ModeResult r = runMode(totalPriority, topicPrefix, serviceUrl, null, isAbsolutePriority);
+        TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.20",
+                "消息优先级测试 - " + (isAbsolutePriority ? "绝对优先级模式" : "权重轮询优先级模式"),
+                r.pass(), r.summary(), r.detail());
+    }
+
+    public static ModeResult runMode(int totalPriority, String topicPrefix, String serviceUrl,
+            TlqcnProperties.Authentication auth, boolean isAbsolutePriority)
+            throws ExecutionException, InterruptedException, TlqcnClientException {
+        if (totalPriority <= 0) {
+            return new ModeResult(false, "优先级队列数 priorityCount 必须大于 0，当前=" + totalPriority, null);
+        }
         long startTime = System.currentTimeMillis();
         String modeName = isAbsolutePriority ? "绝对优先级模式 (高优先必先消费)" : "权重轮询优先级模式";
-        Map<String, Object> params = new LinkedHashMap<>();
-        params.put("totalPriority", totalPriority);
-        params.put("mode", modeName);
-        params.put("topicPrefix", topicPrefix);
 
-        TestLogHelper.logCaseStart(log, FUNCTION_TEST, "POC-3.20", "消息优先级测试 - " + modeName, "PriorityUtil.startTest", params);
+        TlqcnClient client = null;
+        Map<Integer, Producer<byte[]>> priorityProducerMap = new ConcurrentHashMap<>();
+        Map<Integer, Consumer<byte[]>> priorityConsumerMap = new ConcurrentHashMap<>();
+        Map<Integer, Messages<byte[]>> priorityMessagesMap = new ConcurrentHashMap<>();
 
         try {
-            TestLogHelper.logStep(log, FUNCTION_TEST, 1, 3, "初始化各优先级队列的 Producer 与 Consumer...");
-            init(serviceUrl, topicPrefix, totalPriority);
+            log.info(FUNCTION_TEST, "[{}] 初始化 {} 个优先级队列的 Producer 与 Consumer...", modeName, totalPriority);
+            ClientBuilder builder = TlqcnClient.builder().serviceUrl(serviceUrl);
+            if (auth != null && auth.isEnabled() && auth.getToken() != null && !auth.getToken().isBlank()) {
+                builder.authentication(AuthenticationFactory.token(auth.getToken()));
+            }
+            client = builder.build();
+
+            Map<Integer, CompletableFuture<Producer<byte[]>>> producerFutures = new HashMap<>();
+            for (int i = 0; i < totalPriority; i++) {
+                producerFutures.put(i, client.newProducer(Schema.BYTES)
+                        .topic(topicPrefix + i)
+                        .createAsync());
+            }
+            try {
+                CompletableFuture.allOf(producerFutures.values().toArray(new CompletableFuture[0])).get();
+            } finally {
+                for (Map.Entry<Integer, CompletableFuture<Producer<byte[]>>> e : producerFutures.entrySet()) {
+                    if (e.getValue().isDone() && !e.getValue().isCompletedExceptionally() && !e.getValue().isCancelled()) {
+                        try {
+                            priorityProducerMap.put(e.getKey(), e.getValue().getNow(null));
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            }
+
+            Map<Integer, CompletableFuture<Consumer<byte[]>>> consumerFutures = new HashMap<>();
+            for (int i = 0; i < totalPriority; i++) {
+                consumerFutures.put(i,
+                        client.newConsumer(Schema.BYTES)
+                                .topic(topicPrefix + i)
+                                .subscriptionName(subName)
+                                .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
+                                .subscriptionType(SubscriptionType.Shared)
+                                .receiverQueueSize(Math.max(1, totalPriority - i))
+                                .batchReceivePolicy(BatchReceivePolicy.builder()
+                                        .timeout(100, TimeUnit.MILLISECONDS)
+                                        .maxNumMessages(Math.max(1, totalPriority - i))
+                                        .build())
+                                .subscribeAsync());
+            }
+            try {
+                CompletableFuture.allOf(consumerFutures.values().toArray(new CompletableFuture[0])).get();
+            } finally {
+                for (Map.Entry<Integer, CompletableFuture<Consumer<byte[]>>> e : consumerFutures.entrySet()) {
+                    if (e.getValue().isDone() && !e.getValue().isCompletedExceptionally() && !e.getValue().isCancelled()) {
+                        try {
+                            priorityConsumerMap.put(e.getKey(), e.getValue().getNow(null));
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            }
 
             int totalMessages = 20;
             int remainingMessages = totalMessages;
-            TestLogHelper.logStep(log, FUNCTION_TEST, 2, 3, "交替发送各优先级消息 (共 " + totalMessages + " 条)...");
+            log.info(FUNCTION_TEST, "[{}] 交替发送各优先级消息 (共 {} 条)...", modeName, totalMessages);
 
             for (int i = 0; i < totalMessages; i++) {
                 int priority = i % totalPriority;
                 String message = MessageFormat.format("优先级<{0}> : 消息顺序<{1}>", priority, i);
-                MessageId sendId = send(priority, (message).getBytes());
+                MessageId sendId = priorityProducerMap.get(priority).send(message.getBytes());
                 TestLogHelper.logSend(log, FUNCTION_TEST, i + 1, totalMessages, sendId, message, "队列优先级=" + priority);
             }
 
-            TestLogHelper.logStep(log, FUNCTION_TEST, 3, 3, "按优先级策略拉取并校验消费顺序...");
+            log.info(FUNCTION_TEST, "[{}] 按优先级策略拉取并校验消费顺序...", modeName);
             List<Integer> consumedPriorities = new ArrayList<>();
             Map<Integer, Integer> priorityCountMap = new HashMap<>();
 
             long deadline = System.currentTimeMillis() + 30_000;
             while (remainingMessages > 0 && System.currentTimeMillis() < deadline) {
-                receive(totalPriority);
+                receiveBatch(totalPriority, priorityConsumerMap, priorityMessagesMap);
                 for (int i = 0; i < totalPriority; i++) {
                     Messages<byte[]> messages = priorityMessagesMap.get(i);
                     if (messages != null && messages.size() > 0) {
@@ -77,7 +160,7 @@ public class PriorityUtil {
                                     "PriorityQueue_" + pri, message.getMessageId(), new String(message.getValue()),
                                     "队列优先级=" + pri);
                         });
-                        priorityConsumerMap.get(i).acknowledgeAsync(messages);
+                        priorityConsumerMap.get(i).acknowledge(messages);
                         remainingMessages -= messages.size();
                         priorityMessagesMap.remove(i);
 
@@ -93,17 +176,7 @@ public class PriorityUtil {
             boolean orderValid = true;
 
             if (isAbsolutePriority && countMatch) {
-                // 校验：在所有更高优先级消息未消费完之前，不应出现低优先级消费
-                int highestUnfinished = 0;
-                for (int pri : consumedPriorities) {
-                    if (pri > highestUnfinished + 1) {
-                        orderValid = false;
-                        break;
-                    }
-                    if (pri > highestUnfinished) {
-                        highestUnfinished = pri;
-                    }
-                }
+                orderValid = isAbsolutePriorityOrderValid(consumedPriorities);
             }
 
             boolean pass = countMatch && orderValid;
@@ -111,57 +184,22 @@ public class PriorityUtil {
             String summary = String.format("%s 消费验证完成: 发送=%d, 消费=%d, 分布=%s",
                     modeName, totalMessages, totalMessages - remainingMessages, priorityCountMap);
             String detail = String.format("耗时: %dms, 完整性: %s, 保序性: %s", duration, countMatch, orderValid);
-
-            TestLogHelper.logVerdict(log, FUNCTION_TEST, "POC-3.20", "消息优先级测试 - " + modeName, pass, summary, detail);
-            TestLogHelper.logCaseEnd(log, FUNCTION_TEST, "POC-3.20", "消息优先级测试 - " + modeName, pass, duration);
+            log.info(FUNCTION_TEST, "[{}] {} | {}", modeName, summary, detail);
+            return new ModeResult(pass, summary, detail);
         } finally {
-            cleanup();
+            for (Producer<byte[]> p : priorityProducerMap.values()) {
+                TestLogHelper.safeClose(p, "PriorityProducer", log, FUNCTION_TEST);
+            }
+            for (Consumer<byte[]> c : priorityConsumerMap.values()) {
+                TestLogHelper.safeClose(c, "PriorityConsumer", log, FUNCTION_TEST);
+            }
+            TestLogHelper.safeClose(client, "PriorityClient", log, FUNCTION_TEST);
         }
     }
 
-    private static void init(String serviceUrl, String topicPrefix, int totalPriority) throws ExecutionException, InterruptedException, TlqcnClientException {
-        client = TlqcnClient.builder()
-                .serviceUrl(serviceUrl)
-                .build();
-        // 初始化对应优先级的生产者
-        Map<Integer, CompletableFuture<Producer<byte[]>>> producerCompletableFutureMap = new HashMap<>();
-        for (int i = 0; i < totalPriority; i++) {
-            producerCompletableFutureMap.put(i, client.newProducer(Schema.BYTES)
-                    .topic(topicPrefix + i)
-                    .createAsync());
-        }
-        CompletableFuture.allOf(producerCompletableFutureMap.values().toArray(new CompletableFuture[0])).get();
-        for (int i = 0; i < totalPriority; i++) {
-            priorityProducerMap.put(i, producerCompletableFutureMap.get(i).get());
-        }
-        // 初始化对应优先级的消费者
-        Map<Integer, CompletableFuture<Consumer<byte[]>>> consumerCompletableFutureMap = new HashMap<>();
-        for (int i = 0; i < totalPriority; i++) {
-            consumerCompletableFutureMap.put(i,
-                    client.newConsumer(Schema.BYTES)
-                            .topic(topicPrefix + i)
-                            .subscriptionName(subName)
-                            .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
-                            .subscriptionType(SubscriptionType.Shared)
-                            .receiverQueueSize((totalPriority - i))
-                            .batchReceivePolicy(BatchReceivePolicy.builder()
-                                    .timeout(100, TimeUnit.MILLISECONDS)
-                                    .maxNumMessages((totalPriority - i))
-                                    .build())
-                            .subscribeAsync()
-            );
-        }
-        CompletableFuture.allOf(consumerCompletableFutureMap.values().toArray(new CompletableFuture[0])).get();
-        for (int i = 0; i < totalPriority; i++) {
-            priorityConsumerMap.put(i, consumerCompletableFutureMap.get(i).get());
-        }
-    }
-
-    private static MessageId send(int priority, byte[] bytes) throws TlqcnClientException {
-        return priorityProducerMap.get(priority).send(bytes);
-    }
-
-    private static void receive(int totalPriority) throws ExecutionException, InterruptedException {
+    private static void receiveBatch(int totalPriority,
+            Map<Integer, Consumer<byte[]>> priorityConsumerMap,
+            Map<Integer, Messages<byte[]>> priorityMessagesMap) throws ExecutionException, InterruptedException {
         Map<Integer, CompletableFuture<Messages<byte[]>>> priorityCompletableFuture = new HashMap<>();
         for (int i = 0; i < totalPriority; i++) {
             Messages<byte[]> messages = priorityMessagesMap.get(i);
@@ -171,27 +209,8 @@ public class PriorityUtil {
             priorityCompletableFuture.put(i, priorityConsumerMap.get(i).batchReceiveAsync());
         }
         CompletableFuture.allOf(priorityCompletableFuture.values().toArray(new CompletableFuture[0])).get();
-        for (int i = 0; i < totalPriority; i++) {
-            Messages<byte[]> messages = priorityMessagesMap.get(i);
-            if (messages != null && messages.size() != 0) {
-                continue;
-            }
-            priorityMessagesMap.put(i, priorityCompletableFuture.get(i).get());
+        for (Map.Entry<Integer, CompletableFuture<Messages<byte[]>>> entry : priorityCompletableFuture.entrySet()) {
+            priorityMessagesMap.put(entry.getKey(), entry.getValue().get());
         }
-    }
-
-    private static void cleanup() {
-        for (Producer<byte[]> p : priorityProducerMap.values()) {
-            TestLogHelper.safeClose(p, "PriorityProducer", log, FUNCTION_TEST);
-        }
-        priorityProducerMap.clear();
-
-        for (Consumer<byte[]> c : priorityConsumerMap.values()) {
-            TestLogHelper.safeClose(c, "PriorityConsumer", log, FUNCTION_TEST);
-        }
-        priorityConsumerMap.clear();
-        priorityMessagesMap.clear();
-
-        TestLogHelper.safeClose(client, "PriorityClient", log, FUNCTION_TEST);
     }
 }

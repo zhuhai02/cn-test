@@ -119,13 +119,25 @@ public class FailoverCases extends FunctionTestSupport {
                         .checkInterval(checkIntervalMs, TimeUnit.MILLISECONDS)
                         .build();
 
-                failoverClient = TlqcnClient.builder().serviceUrlProvider(failover).build();
-                failover.initialize(failoverClient);
+                ClientBuilder clientBuilder = TlqcnClient.builder().serviceUrlProvider(failover);
+                if (tlqcnProperties.getClient() != null) {
+                    TlqcnProperties.Authentication auth = tlqcnProperties.getClient().getAuthentication();
+                    if (auth != null && auth.isEnabled() && auth.getToken() != null && !auth.getToken().isBlank()) {
+                        clientBuilder.authentication(AuthenticationFactory.token(auth.getToken()));
+                    }
+                    if (tlqcnProperties.getClient().getInThreads() != null) {
+                        clientBuilder.ioThreads(tlqcnProperties.getClient().getInThreads());
+                    }
+                    if (tlqcnProperties.getClient().getListenerThreads() != null) {
+                        clientBuilder.listenerThreads(tlqcnProperties.getClient().getListenerThreads());
+                    }
+                }
+                failoverClient = clientBuilder.build();
                 log.info(FUNCTION_TEST, "AutoClusterFailover 初始化成功，当前初始活跃集群: {}", failover.getServiceUrl());
 
                 // 阶段 2: 主集群基准收发验证
                 scope.step(2, 4, "阶段1: 主集群通信基准验证 (发送 " + sendCount + " 条)...");
-                clearAndCreateTopic(failoverTopic);
+                clearTopicWithHttpUrl(fc != null ? fc.getPrimaryHttpUrl() : null, failoverTopic);
                 AtomicInteger primaryReceived = new AtomicInteger(0);
 
                 primaryConsumer = failoverClient.newConsumer(Schema.INT64)
@@ -161,17 +173,17 @@ public class FailoverCases extends FunctionTestSupport {
                 scope.step(3, 4, "阶段2: 容灾故障切换演练 (切换至备集群验证)...");
                 boolean secondaryPass = false;
                 boolean failoverSwitchPass = false;
+                AtomicInteger secondaryReceived = new AtomicInteger(0);
 
                 if (secondaryAlive) {
                     log.info(FUNCTION_TEST, "   [触发Failover] 执行 AutoClusterFailover 故障切换至备集群<{}>...", secondaryUrl);
-                    switchFailoverServiceUrl(failover, secondaryUrl);
+                    boolean switched = switchFailoverServiceUrl(failover, failoverClient, secondaryUrl);
                     String activeAfterSwitch = failover.getServiceUrl();
-                    failoverSwitchPass = Objects.equals(secondaryUrl, activeAfterSwitch);
+                    failoverSwitchPass = switched && Objects.equals(secondaryUrl, activeAfterSwitch);
                     log.info(FUNCTION_TEST, "   [切换确认] 活跃集群已变更为: {}, 切换成功={}", activeAfterSwitch, failoverSwitchPass);
 
-                    AtomicInteger secondaryReceived = new AtomicInteger(0);
                     String failoverSecTopic = failoverTopic + "_sec";
-                    clearAndCreateTopic(failoverSecTopic);
+                    clearTopicWithHttpUrl(fc != null ? fc.getSecondaryHttpUrl() : null, failoverSecTopic);
                     try {
                         secondaryConsumer = failoverClient.newConsumer(Schema.INT64)
                                 .topic(failoverSecTopic)
@@ -208,7 +220,7 @@ public class FailoverCases extends FunctionTestSupport {
 
                     // 阶段 4: 容灾恢复切回主集群
                     scope.step(4, 4, "阶段3: 容灾恢复演练 (切回主集群)...");
-                    switchFailoverServiceUrl(failover, primaryUrl);
+                    switchFailoverServiceUrl(failover, failoverClient, primaryUrl);
                     log.info(FUNCTION_TEST, "   [恢复切回] 已切回主集群，当前活跃集群: {}", failover.getServiceUrl());
                 } else {
                     scope.step(4, 4, "阶段3: 备集群离线/未配置，无法完成跨节点故障转移演练...");
@@ -221,7 +233,7 @@ public class FailoverCases extends FunctionTestSupport {
                 if (secondaryAlive) {
                     summary = String.format("主备容灾切换验证%s: 主节点收发=%d/%d, 备节点接管收发=%d/%d, 故障转移判定=%s",
                             pass ? "通过" : "未达预期", primaryReceived.get(), sendCount,
-                            secondaryPass ? sendCount : 0, sendCount, pass ? "成功" : "失败");
+                            secondaryReceived.get(), sendCount, pass ? "成功" : "失败");
                 } else {
                     summary = String.format("主备容灾切换验证未达预期: 主集群基准收发正常(%d/%d)，但备集群<%s>离线不可达，无法完成故障切换演练",
                             primaryReceived.get(), sendCount, secondaryUrl);
@@ -243,15 +255,51 @@ public class FailoverCases extends FunctionTestSupport {
         });
     }
 
-    private void switchFailoverServiceUrl(ServiceUrlProvider provider, String targetUrl) {
-        if (provider == null || targetUrl == null) {
+    private void clearTopicWithHttpUrl(String httpUrl, String targetTopic) {
+        if (httpUrl == null || httpUrl.isBlank() || httpUrl.equals(this.serviceHttpUrl)) {
+            clearAndCreateTopic(targetTopic);
             return;
         }
+        TlqcnAdmin tempAdmin = null;
         try {
+            var builder = TlqcnAdmin.builder().serviceHttpUrl(httpUrl.trim());
+            if (tlqcnProperties.getClient() != null && tlqcnProperties.getClient().getAuthentication() != null
+                    && tlqcnProperties.getClient().getAuthentication().isEnabled()
+                    && tlqcnProperties.getClient().getAuthentication().getToken() != null
+                    && !tlqcnProperties.getClient().getAuthentication().getToken().isBlank()) {
+                builder.authentication(AuthenticationFactory.token(tlqcnProperties.getClient().getAuthentication().getToken()));
+            }
+            tempAdmin = builder.build();
+            try {
+                tempAdmin.topics().delete(targetTopic, true);
+            } catch (Exception ignored) {
+            }
+            try {
+                tempAdmin.topics().createNonPartitionedTopic(targetTopic);
+            } catch (Exception e) {
+                log.warn(FUNCTION_TEST, "在目标集群({})创建 Topic<{}> 提示: {}", httpUrl, targetTopic, e.getMessage());
+            }
+        } catch (Exception e) {
+            log.warn(FUNCTION_TEST, "目标集群 Admin({}) 清理 Topic<{}> 异常，回落默认 Admin: {}", httpUrl, targetTopic, e.getMessage());
+            clearAndCreateTopic(targetTopic);
+        } finally {
+            TestLogHelper.safeClose(tempAdmin, "FailoverTempAdmin", log, FUNCTION_TEST);
+        }
+    }
+
+    private boolean switchFailoverServiceUrl(ServiceUrlProvider provider, TlqcnClient client, String targetUrl) {
+        if (provider == null || client == null || targetUrl == null || targetUrl.isBlank()) {
+            return false;
+        }
+        try {
+            // 真正触发底层 TlqcnClient 切换服务地址与连接，而不仅仅是改 provider 字段
+            client.updateServiceUrl(targetUrl);
             java.lang.reflect.Method method = provider.getClass().getMethod("setCurrentTlqcnServiceUrl", String.class);
             method.invoke(provider, targetUrl);
+            return true;
         } catch (Exception e) {
-            log.warn(FUNCTION_TEST, "动态切换容灾服务地址提示: {}", e.getMessage());
+            log.warn(FUNCTION_TEST, "动态切换容灾服务地址异常: {}", e.getMessage());
+            return false;
         }
     }
 
@@ -262,9 +310,23 @@ public class FailoverCases extends FunctionTestSupport {
             String clean = serviceUrl.replaceAll("^[a-zA-Z0-9+_.-]+://", "");
             String[] parts = clean.split("/")[0].split(",");
             String target = parts[0].trim();
-            String[] hostPort = target.split(":");
-            String host = hostPort[0].trim();
-            int port = hostPort.length > 1 ? Integer.parseInt(hostPort[1].trim()) : 6650;
+            String host;
+            int port = 27294;
+            if (target.startsWith("[")) {
+                int end = target.indexOf(']');
+                host = end > 0 ? target.substring(1, end) : target;
+                if (end > 0 && end + 1 < target.length() && target.charAt(end + 1) == ':') {
+                    port = Integer.parseInt(target.substring(end + 2).trim());
+                }
+            } else {
+                int colon = target.lastIndexOf(':');
+                if (colon > 0) {
+                    host = target.substring(0, colon).trim();
+                    port = Integer.parseInt(target.substring(colon + 1).trim());
+                } else {
+                    host = target;
+                }
+            }
             try (java.net.Socket socket = new java.net.Socket()) {
                 socket.connect(new java.net.InetSocketAddress(host, port), 2000);
                 return true;

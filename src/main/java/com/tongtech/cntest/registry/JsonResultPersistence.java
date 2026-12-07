@@ -48,13 +48,27 @@ public class JsonResultPersistence implements ResultPersistence {
     }
 
     @Override
-    public void save(Snapshot snapshot) {
+    public synchronized void save(Snapshot snapshot) {
+        Path tmp = null;
         try {
-            Path tmp = file.resolveSibling(FILE_NAME + ".tmp");
+            Files.createDirectories(file.getParent());
+            tmp = Files.createTempFile(file.getParent(), FILE_NAME + ".", ".tmp");
             objectMapper.writeValue(tmp.toFile(), snapshot);
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            try {
+                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException atomicEx) {
+                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+            tmp = null;
         } catch (IOException e) {
             throw new IllegalStateException("结果落盘失败: " + e.getMessage(), e);
+        } finally {
+            if (tmp != null) {
+                try {
+                    Files.deleteIfExists(tmp);
+                } catch (IOException ignored) {
+                }
+            }
         }
     }
 

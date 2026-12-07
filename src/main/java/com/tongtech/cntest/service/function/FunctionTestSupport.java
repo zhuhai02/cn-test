@@ -55,6 +55,8 @@ public abstract class FunctionTestSupport {
     protected String privateKeyPath;
     protected String serviceUrl;
     protected String serviceHttpUrl;
+    protected boolean authEnabled;
+    protected String authToken;
     protected int consumerNum = 1;
     protected int topicPartitionNum = 3;
     protected int msgNum = 10;
@@ -71,6 +73,10 @@ public abstract class FunctionTestSupport {
         if (tlqcnProperties.getClient() != null) {
             this.serviceUrl = tlqcnProperties.getClient().getServiceUrl();
             this.serviceHttpUrl = tlqcnProperties.getClient().getServiceHttpUrl();
+            if (tlqcnProperties.getClient().getAuthentication() != null) {
+                this.authEnabled = tlqcnProperties.getClient().getAuthentication().isEnabled();
+                this.authToken = tlqcnProperties.getClient().getAuthentication().getToken();
+            }
         }
         refreshParams();
     }
@@ -148,28 +154,41 @@ public abstract class FunctionTestSupport {
         if (tlqcnProperties.getClient() != null) {
             String newServiceUrl = tlqcnProperties.getClient().getServiceUrl();
             String newServiceHttpUrl = tlqcnProperties.getClient().getServiceHttpUrl();
+            TlqcnProperties.Authentication auth = tlqcnProperties.getClient().getAuthentication();
+            boolean newAuthEnabled = auth != null && auth.isEnabled();
+            String newAuthToken = auth != null ? auth.getToken() : null;
+            boolean authChanged = (newAuthEnabled != this.authEnabled) || !Objects.equals(newAuthToken, this.authToken);
 
-            if (newServiceUrl != null && !newServiceUrl.isBlank() && !newServiceUrl.equals(this.serviceUrl)) {
-                rebuildTlqcnClient(newServiceUrl);
-                this.serviceUrl = newServiceUrl;
+            boolean clientOk = true;
+            if (newServiceUrl != null && !newServiceUrl.isBlank()
+                    && (!newServiceUrl.equals(this.serviceUrl) || authChanged)) {
+                clientOk = rebuildTlqcnClient(newServiceUrl);
+                if (clientOk) {
+                    this.serviceUrl = newServiceUrl;
+                }
             }
+            boolean adminOk = true;
             if (newServiceHttpUrl != null && !newServiceHttpUrl.isBlank()
-                    && !newServiceHttpUrl.equals(this.serviceHttpUrl)) {
-                rebuildTlqcnAdmin(newServiceHttpUrl);
-                this.serviceHttpUrl = newServiceHttpUrl;
+                    && (!newServiceHttpUrl.equals(this.serviceHttpUrl) || authChanged)) {
+                adminOk = rebuildTlqcnAdmin(newServiceHttpUrl);
+                if (adminOk) {
+                    this.serviceHttpUrl = newServiceHttpUrl;
+                }
+            }
+            if (authChanged && clientOk && adminOk) {
+                this.authEnabled = newAuthEnabled;
+                this.authToken = newAuthToken;
             }
         }
     }
 
-    protected void rebuildTlqcnClient(String url) {
+    protected boolean rebuildTlqcnClient(String url) {
         try {
-            log.info(FUNCTION_TEST, "检测到 TLQ-CN 集群连接地址变更，重新构建 TlqcnClient: {}", url);
-            com.tongtech.tlqcn.client.api.ClientBuilder builder = TlqcnClient.builder().serviceUrl(url);
-            if (tlqcnProperties.getClient().getAuthentication() != null
-                    && tlqcnProperties.getClient().getAuthentication().isEnabled()) {
-                builder.authentication(
-                        com.tongtech.tlqcn.client.api.AuthenticationFactory
-                                .token(tlqcnProperties.getClient().getAuthentication().getToken()));
+            log.info(FUNCTION_TEST, "检测到 TLQ-CN 集群连接地址或鉴权变更，重新构建 TlqcnClient: {}", url);
+            com.tongtech.tlqcn.client.api.ClientBuilder builder = TlqcnClient.builder().serviceUrl(url.trim());
+            TlqcnProperties.Authentication auth = tlqcnProperties.getClient().getAuthentication();
+            if (auth != null && auth.isEnabled() && auth.getToken() != null && !auth.getToken().isBlank()) {
+                builder.authentication(com.tongtech.tlqcn.client.api.AuthenticationFactory.token(auth.getToken()));
             }
             if (tlqcnProperties.getClient().getInThreads() != null) {
                 builder.ioThreads(tlqcnProperties.getClient().getInThreads());
@@ -187,15 +206,22 @@ public abstract class FunctionTestSupport {
                 }
             }
             log.info(FUNCTION_TEST, "TlqcnClient 重建并连接成功: {}", url);
+            return true;
         } catch (Exception e) {
-            log.error(FUNCTION_TEST, "重建 TlqcnClient 失败: {}", e.getMessage(), e);
+            log.error(FUNCTION_TEST, "重建 TlqcnClient 失败（保留原客户端以便下次重试）: {}", e.getMessage(), e);
+            return false;
         }
     }
 
-    protected void rebuildTlqcnAdmin(String httpUrl) {
+    protected boolean rebuildTlqcnAdmin(String httpUrl) {
         try {
-            log.info(FUNCTION_TEST, "检测到 TLQ-CN HTTP 管理地址变更，重新构建 TlqcnAdmin: {}", httpUrl);
-            TlqcnAdmin newAdmin = TlqcnAdmin.builder().serviceHttpUrl(httpUrl).build();
+            log.info(FUNCTION_TEST, "检测到 TLQ-CN HTTP 管理地址或鉴权变更，重新构建 TlqcnAdmin: {}", httpUrl);
+            var adminBuilder = TlqcnAdmin.builder().serviceHttpUrl(httpUrl.trim());
+            TlqcnProperties.Authentication auth = tlqcnProperties.getClient().getAuthentication();
+            if (auth != null && auth.isEnabled() && auth.getToken() != null && !auth.getToken().isBlank()) {
+                adminBuilder.authentication(com.tongtech.tlqcn.client.api.AuthenticationFactory.token(auth.getToken()));
+            }
+            TlqcnAdmin newAdmin = adminBuilder.build();
             TlqcnAdmin oldAdmin = this.tlqcnAdmin;
             this.tlqcnAdmin = newAdmin;
             if (oldAdmin != null && oldAdmin != initialSpringAdmin) {
@@ -205,8 +231,10 @@ public abstract class FunctionTestSupport {
                 }
             }
             log.info(FUNCTION_TEST, "TlqcnAdmin 重建并连接成功: {}", httpUrl);
+            return true;
         } catch (Exception e) {
-            log.error(FUNCTION_TEST, "重建 TlqcnAdmin 失败: {}", e.getMessage(), e);
+            log.error(FUNCTION_TEST, "重建 TlqcnAdmin 失败（保留原管理端以便下次重试）: {}", e.getMessage(), e);
+            return false;
         }
     }
 

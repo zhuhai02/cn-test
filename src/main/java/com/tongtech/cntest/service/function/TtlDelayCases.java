@@ -131,7 +131,7 @@ public class TtlDelayCases extends FunctionTestSupport {
                         .subscribe();
 
                 Message<String> expiredMsg = consumer.receive(3, TimeUnit.SECONDS);
-                boolean pass = (expiredMsg == null);
+                boolean expiredPass = (expiredMsg == null);
                 if (expiredMsg != null) {
                     scope.receive(1, 1, subName,
                             expiredMsg.getMessageId(), expiredMsg.getValue(), "【异常】消息超过TTL仍被消费到");
@@ -141,11 +141,27 @@ public class TtlDelayCases extends FunctionTestSupport {
                     }
                 }
 
+                // 健康对照组：确认消费者链路正常，排除因消费端故障导致的假阳性
+                boolean healthControlPass = false;
+                if (expiredPass) {
+                    producer = createProducer(ttlTopic, Schema.STRING);
+                    String probePayload = "ttl-health-probe-" + System.currentTimeMillis();
+                    producer.send(probePayload);
+                    Message<String> probeMsg = consumer.receive(5, TimeUnit.SECONDS);
+                    if (probeMsg != null && probePayload.equals(probeMsg.getValue())) {
+                        consumer.acknowledge(probeMsg);
+                        healthControlPass = true;
+                    }
+                }
+
+                boolean pass = expiredPass && healthControlPass;
                 long duration = scope.elapsedMs();
-                String summary = (expiredMsg == null)
-                        ? String.format("消息TTL验证通过: 消息在超过生存期(%d秒)后已被 Broker 自动淘汰，以相同订阅<%s>未消费到任何消息", currentTtlSec, subName)
-                        : String.format("消息TTL验证异常: 超过 TTL(%d秒)后使用相同订阅<%s>仍消费到消息: %s", currentTtlSec, subName,
-                                expiredMsg != null ? expiredMsg.getValue() : "null");
+                String summary = pass
+                        ? String.format("消息TTL验证通过: 消息在超过生存期(%d秒)后已被淘汰，且对照消息消费正常(订阅<%s>)", currentTtlSec, subName)
+                        : (!expiredPass
+                                ? String.format("消息TTL验证异常: 超过 TTL(%d秒)后使用相同订阅<%s>仍消费到消息: %s", currentTtlSec, subName,
+                                        expiredMsg.getValue())
+                                : String.format("消息TTL验证异常: 对照健康消息未能被订阅<%s>正常接收，消费链路异常", subName));
 
                 return scope.verdict(pass, summary,
                         "耗时: " + duration + "ms");
@@ -308,7 +324,8 @@ public class TtlDelayCases extends FunctionTestSupport {
                 List<Double> actualDelays = new ArrayList<>();
                 List<Integer> expectedLevels = new ArrayList<>();
 
-                long deadline = baseTime + (delayLevels[delayLevels.length - 1] + 10) * 1000L;
+                int maxDelayLevel = Arrays.stream(delayLevels).max().orElse(9);
+                long deadline = baseTime + (maxDelayLevel + 10L) * 1000L;
                 while (receivedPayloads.size() < totalExpected && System.currentTimeMillis() < deadline) {
                     Message<String> msg = consumer.receive(5, TimeUnit.SECONDS);
                     if (msg != null) {
@@ -325,21 +342,31 @@ public class TtlDelayCases extends FunctionTestSupport {
 
                 boolean countMatch = (receivedPayloads.size() == totalExpected);
                 boolean timingCorrect = true;
-                // 每条消息不得早于其延迟档位到达（允许 1.5s 时钟/调度容差），否则说明服务端未按档位延迟投递
+                // 1) 每条消息必须能解析出合法档位，且不得早于其延迟档位到达（允许 1.5s 容差）
                 for (int i = 0; i < actualDelays.size(); i++) {
                     int level = expectedLevels.get(i);
-                    if (level > 0 && actualDelays.get(i) < level - 1.5) {
+                    if (level <= 0) {
+                        timingCorrect = false;
+                        log.error(FUNCTION_TEST, "延迟消息格式异常无法解析档位: 第{}条<{}>", i + 1, receivedPayloads.get(i));
+                    } else if (actualDelays.get(i) < level - 1.5) {
                         timingCorrect = false;
                         log.error(FUNCTION_TEST, "延迟消息提前投递: 第{}条<{}> 设定延迟{}s, 实际到达耗时{}s",
                                 i + 1, receivedPayloads.get(i), level, actualDelays.get(i));
                     }
                 }
-                // 多档并发时按档位升序到达：后一条不得明显早于前一条
-                for (int i = 1; i < actualDelays.size(); i++) {
-                    if (actualDelays.get(i) < actualDelays.get(i - 1) - 1.5) {
-                        timingCorrect = false;
-                        log.error(FUNCTION_TEST, "多延迟时序倒置: 第{}条耗时{}s < 前一条{}s", i, actualDelays.get(i),
-                                actualDelays.get(i - 1));
+                // 2) 多档并发时应按延迟档位升序到达（容忍相邻档位间 <=1s 调度抖动，禁止明显档位倒挂如 9s 先于 3s）
+                int maxLevelSeen = -1;
+                for (int i = 0; i < expectedLevels.size(); i++) {
+                    int level = expectedLevels.get(i);
+                    if (level > 0) {
+                        if (maxLevelSeen > 0 && level < maxLevelSeen - 1) {
+                            timingCorrect = false;
+                            log.error(FUNCTION_TEST, "多延迟档位倒置: 已收到{}s档后又收到更短档位{}s (第{}条)",
+                                    maxLevelSeen, level, i + 1);
+                        }
+                        if (level > maxLevelSeen) {
+                            maxLevelSeen = level;
+                        }
                     }
                 }
 
@@ -389,8 +416,9 @@ public class TtlDelayCases extends FunctionTestSupport {
                     .subscribe();
 
             producer = createDelayProducer(scheduledTopic, Schema.STRING);
-            LocalDateTime targetTime = LocalDateTime.now().plusSeconds(scheduleDelaySec);
-            long targetTimestamp = targetTime.atZone(ZoneId.of("Asia/Shanghai")).toInstant().toEpochMilli();
+            long targetTimestamp = System.currentTimeMillis() + scheduleDelaySec * 1000L;
+            LocalDateTime targetTime = java.time.Instant.ofEpochMilli(targetTimestamp)
+                    .atZone(ZoneId.systemDefault()).toLocalDateTime();
 
             scope.step(2, 3, "发送 deliverAt 定时消息，目标触发时间: " + targetTime + "...");
             String schedPayload = "绝对定时消息";

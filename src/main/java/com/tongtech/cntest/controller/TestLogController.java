@@ -45,7 +45,8 @@ public class TestLogController {
             return ResponseEntity.ok(resp);
         }
 
-        List<String> content = readLastNLines(file, Math.min(lines, 1000));
+        int safeLines = Math.max(1, Math.min(lines, 1000));
+        List<String> content = readLastNLines(file, safeLines);
         resp.put("lines", content);
         resp.put("totalLines", content.size());
         return ResponseEntity.ok(resp);
@@ -106,32 +107,38 @@ public class TestLogController {
 
     private List<String> readLastNLines(File file, int numLines) {
         List<String> result = new ArrayList<>();
+        final int chunkSize = 8192;
+        final int maxLineBytes = 64 * 1024;
         try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
             long length = raf.length();
-            if (length == 0) {
+            if (length == 0 || numLines <= 0) {
                 return result;
             }
 
-            long pos = length - 1;
-            int count = 0;
-            ByteArrayHelper buffer = new ByteArrayHelper();
+            long filePointer = length;
+            byte[] chunk = new byte[chunkSize];
+            ByteArrayHelper buffer = new ByteArrayHelper(maxLineBytes);
 
-            while (pos >= 0 && count < numLines) {
-                raf.seek(pos);
-                int b = raf.read();
-                if (b == '\n') {
-                    if (buffer.size() > 0) {
-                        result.add(buffer.toReversedString());
-                        buffer.reset();
-                        count++;
+            while (filePointer > 0 && result.size() < numLines) {
+                int toRead = (int) Math.min(chunkSize, filePointer);
+                filePointer -= toRead;
+                raf.seek(filePointer);
+                raf.readFully(chunk, 0, toRead);
+
+                for (int i = toRead - 1; i >= 0 && result.size() < numLines; i--) {
+                    byte b = chunk[i];
+                    if (b == '\n') {
+                        if (buffer.size() > 0) {
+                            result.add(buffer.toReversedString());
+                            buffer.reset();
+                        }
+                    } else if (b != '\r') {
+                        buffer.append(b);
                     }
-                } else if (b != '\r') {
-                    buffer.append((byte) b);
                 }
-                pos--;
             }
 
-            if (buffer.size() > 0 && count < numLines) {
+            if (buffer.size() > 0 && result.size() < numLines) {
                 result.add(buffer.toReversedString());
             }
 
@@ -143,12 +150,20 @@ public class TestLogController {
     }
 
     private static class ByteArrayHelper {
+        private final int maxBytes;
         private byte[] buf = new byte[1024];
         private int count = 0;
 
+        ByteArrayHelper(int maxBytes) {
+            this.maxBytes = maxBytes;
+        }
+
         void append(byte b) {
+            if (count >= maxBytes) {
+                return;
+            }
             if (count >= buf.length) {
-                buf = Arrays.copyOf(buf, buf.length * 2);
+                buf = Arrays.copyOf(buf, Math.min(maxBytes, buf.length * 2));
             }
             buf[count++] = b;
         }

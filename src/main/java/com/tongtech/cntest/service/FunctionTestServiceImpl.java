@@ -10,8 +10,6 @@ import com.tongtech.cntest.utils.RawFileKeyReader;
 import com.tongtech.tlqcn.client.api.transaction.Transaction;
 import com.tongtech.tlqcn.shade.com.google.common.collect.Lists;
 import com.tongtech.tlqcn.shade.com.tongtech.tlqcn.client.impl.AutoClusterFailover;
-import com.tongtech.tlqcn.shade.com.tongtech.tlqcn.client.impl.crypto.MessageCryptoGm4Consumer;
-import com.tongtech.tlqcn.shade.com.tongtech.tlqcn.client.impl.crypto.MessageCryptoGm4Producer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.Marker;
@@ -696,14 +694,14 @@ public class FunctionTestServiceImpl implements FunctionTestService {
                     .topic(topic)
                     .subscriptionName("gmTest")
                     .subscriptionInitialPosition(SubscriptionInitialPosition.Earliest)
-                    .messageCrypto(new MessageCryptoGm4Consumer())
+                    .messageCrypto(MessageCryptoFactory.gmConsumer())
                     .cryptoKeyReader(new RawFileKeyReader(publicKeyPath, privateKeyPath))
                     .subscribe();
 
             Producer<String> producer = tlqcnClient.newProducer(Schema.STRING)
                     .topic(topic)
                     .addEncryptionKey("key1")
-                    .messageCrypto(new MessageCryptoGm4Producer())
+                    .messageCrypto(MessageCryptoFactory.gmProducer())
                     .cryptoKeyReader(new RawFileKeyReader(publicKeyPath, privateKeyPath))
                     .create();
             producer.newMessage()
